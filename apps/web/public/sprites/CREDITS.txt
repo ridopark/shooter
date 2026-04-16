@@ -5,6 +5,7 @@ License: CC0 (public domain, no attribution required, credit included anyway)
 Author: Kenney (www.kenney.nl)
 
 Processing:
-- Soldier: soldier1_machine + soldier1_hold frames, centered in 64x64 cells.
-- Zombie: zoimbie1_hold + zoimbie1_stand + zoimbie1_gun + zoimbie1_stand, rotated 180 degrees
-  so zombie faces down (toward player) instead of up, centered in 64x64 cells.
+- Soldier: soldier1_machine + soldier1_hold frames, rotated 90 CCW so soldier faces up
+  (toward enemies), centered in 64x64 cells.
+- Zombie: zoimbie1_hold + zoimbie1_stand + zoimbie1_gun + zoimbie1_stand, rotated 90 CW
+  so zombie faces down (toward player), centered in 64x64 cells.
