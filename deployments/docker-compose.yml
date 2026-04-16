@@ -1,0 +1,23 @@
+services:
+  shooter-server:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    container_name: shooter-server
+    ports:
+      - "8083:8083"
+    environment:
+      - PORT=8083
+      - ENV=production
+
+  web:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.web
+    container_name: shooter-web
+    depends_on:
+      - shooter-server
+    ports:
+      - "3003:3003"
+    environment:
+      - BACKEND_URL=http://shooter-server:8083
