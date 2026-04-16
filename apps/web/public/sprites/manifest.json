@@ -1,0 +1,18 @@
+{
+  "zombie": {
+    "url": "/sprites/zombie.png",
+    "frameW": 64,
+    "frameH": 64,
+    "frameCount": 4,
+    "fps": 6,
+    "anchorY": 0.5
+  },
+  "soldier": {
+    "url": "/sprites/soldier.png",
+    "frameW": 64,
+    "frameH": 64,
+    "frameCount": 2,
+    "fps": 3,
+    "anchorY": 0.5
+  }
+}
