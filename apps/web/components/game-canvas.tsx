@@ -102,15 +102,39 @@ export function GameCanvas() {
       )}
       {state && (
         <div className="absolute top-0 left-0 right-0 flex justify-between items-center gap-1 text-xs sm:text-sm font-bold px-2 pt-2 safe-top">
-          <span className="pointer-events-none text-red-400 whitespace-nowrap">
+          <span
+            title={`HP: ${state.hp} of ${state.maxHp}. Lose 1 each time a zombie reaches the bottom (3 for a boss). At 0 the run ends.`}
+            className="pointer-events-auto cursor-help text-red-400 whitespace-nowrap"
+          >
             {"\u2764"} {state.hp}/{state.maxHp}
           </span>
-          <span className="pointer-events-none text-blue-300 whitespace-nowrap">x{1 + state.allies}</span>
-          <span className="pointer-events-none whitespace-nowrap">W{state.wave}</span>
-          <span className="pointer-events-none whitespace-nowrap">{state.score}</span>
-          <span className="pointer-events-none text-yellow-300 whitespace-nowrap">{state.coins}c</span>
+          <span
+            title={`Shot multiplier: you fire ${1 + state.allies} bullet stream(s). Pass through a blue (+) gate to add allies. Red (-) gates or unshot negatives cost them.`}
+            className="pointer-events-auto cursor-help text-blue-300 whitespace-nowrap"
+          >
+            x{1 + state.allies}
+          </span>
+          <span
+            title={`Current wave. Advances after ${15 + (state.wave - 1) * 5} more kills. Enemy spawn rate and speed scale with wave.`}
+            className="pointer-events-auto cursor-help whitespace-nowrap"
+          >
+            W{state.wave}
+          </span>
+          <span
+            title="Score: +10 per zombie, +200 per boss."
+            className="pointer-events-auto cursor-help whitespace-nowrap"
+          >
+            {state.score}
+          </span>
+          <span
+            title="Coins earned this run: +1 per zombie, +50 per boss. Banked to your account at game over and spent on permanent upgrades."
+            className="pointer-events-auto cursor-help text-yellow-300 whitespace-nowrap"
+          >
+            {state.coins}c
+          </span>
           <button
             onClick={toggleMute}
+            title={muted ? "Unmute" : "Mute"}
             className="px-2 py-1 bg-black/50 rounded text-white leading-none"
             aria-label={muted ? "Unmute" : "Mute"}
           >
@@ -118,6 +142,7 @@ export function GameCanvas() {
           </button>
           <button
             onClick={toggleFullscreen}
+            title={isFs ? "Exit fullscreen" : "Enter fullscreen"}
             className="px-2 py-1 bg-black/50 rounded text-white leading-none"
             aria-label={isFs ? "Exit fullscreen" : "Fullscreen"}
           >
