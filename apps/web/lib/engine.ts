@@ -374,7 +374,7 @@ export class GameEngine {
           this.enemies.push({
             pos: { x: laneX, y: this.horizonY + 5 + i * 8 },
             vel: { x: 0, y: ENEMY_SPEED * waveSpeedMul },
-            radius: 14,
+            radius: 24,
             hp: 1,
             kind: "grunt",
             phase: Math.random() * Math.PI * 2,
@@ -706,7 +706,7 @@ export class GameEngine {
     const atlas = assets.zombie;
     const sx = this.toScreenX(e.pos.x, e.pos.y);
     const baseSc = this.scaleAt(e.pos.y);
-    const sizeMul = e.kind === "boss" ? 2.6 : 1;
+    const sizeMul = e.kind === "boss" ? 3.0 : 1.8;
     const sc = baseSc * sizeMul;
     const frame = this.t * atlas.fps + (e.phase / (Math.PI * 2)) * atlas.frameCount;
     const { ctx } = this;
