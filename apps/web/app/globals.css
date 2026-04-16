@@ -39,3 +39,38 @@ body {
   touch-action: none;
   overscroll-behavior: none;
 }
+
+@keyframes float {
+  0% { transform: translateY(0) rotate(0deg); opacity: 0; }
+  10% { opacity: 0.25; }
+  90% { opacity: 0.25; }
+  100% { transform: translateY(100vh) rotate(360deg); opacity: 0; }
+}
+
+@keyframes float-slow {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
+
+@keyframes float-slow-reverse {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(8px); }
+}
+
+@keyframes descend {
+  0% { transform: translateY(-10%) scale(0.35); opacity: 0.0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { transform: translateY(110%) scale(1.15); opacity: 0; }
+}
+
+@keyframes tracer {
+  0% { transform: translateY(0) scale(1); opacity: 1; }
+  100% { transform: translateY(-120%) scale(0.3); opacity: 0; }
+}
+
+.animate-float { animation: float 12s linear infinite; }
+.animate-float-slow { animation: float-slow 3s ease-in-out infinite; }
+.animate-float-slow-reverse { animation: float-slow-reverse 3.5s ease-in-out infinite; }
+.animate-descend { animation: descend 3.2s linear infinite; }
+.animate-tracer { animation: tracer 0.6s linear infinite; }

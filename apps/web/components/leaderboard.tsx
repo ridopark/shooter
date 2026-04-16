@@ -27,7 +27,7 @@ export function Leaderboard({ limit = 10, title = "Leaderboard" }: { limit?: num
 
   return (
     <div className="w-full max-w-xs text-xs">
-      <div className="text-center text-gray-400 mb-2">{title}</div>
+      {title && <div className="text-center text-gray-400 mb-2">{title}</div>}
       <ol className="space-y-1">
         {entries.map((e) => (
           <li key={`${e.rank}-${e.playerName}-${e.endedAt}`} className="grid grid-cols-[2ch_1fr_auto] gap-3 items-baseline">
