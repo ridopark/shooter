@@ -37,6 +37,18 @@ export type BloodSplat = {
   particles: { dx: number; dy: number; r: number }[];
 };
 
+export type Barrel = {
+  pos: Vec2;
+  hp: number;
+  hitFlash: number;
+};
+
+export type Explosion = {
+  pos: Vec2;
+  t: number;
+  radius: number;
+};
+
 export type Gate = {
   pairId: number;
   side: "left" | "right";

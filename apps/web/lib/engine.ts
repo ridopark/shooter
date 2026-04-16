@@ -1,9 +1,12 @@
-import type { BloodSplat, Bullet, DeathFX, Enemy, Gate, GameState, Player } from "./types";
+import type { Barrel, BloodSplat, Bullet, DeathFX, Enemy, Explosion, Gate, GameState, Player } from "./types";
 import { BULLET_SPEED, ENEMY_SPEED, PLAYER_RADIUS } from "./constants";
 import { initAudio, playSound, startMusic } from "./audio";
 import { getAssets } from "./assets";
+import type { Upgrades } from "./api";
 
 type Listener = (s: GameState) => void;
+
+const DEFAULT_UPGRADES: Upgrades = { damage: 0, fireRate: 0, maxHp: 0, startAllies: 0 };
 
 export class GameEngine {
   private canvas: HTMLCanvasElement;
@@ -16,6 +19,7 @@ export class GameEngine {
   private groundY = 0;
   private playerScreenY = 0;
 
+  private upgrades: Upgrades = DEFAULT_UPGRADES;
   private player: Player = {
     pos: { x: 0, y: 0 },
     radius: PLAYER_RADIUS,
@@ -28,10 +32,16 @@ export class GameEngine {
   private deaths: DeathFX[] = [];
   private bloods: BloodSplat[] = [];
   private gates: Gate[] = [];
+  private barrels: Barrel[] = [];
+  private explosions: Explosion[] = [];
   private t = 0;
   private nextGateId = 1;
   private gateAccum = 0;
   private bossAccum = 0;
+  private barrelAccum = 0;
+  private shakeT = 0;
+  private waveKills = 0;
+  private spawnCount = 0;
 
   private state: GameState = { wave: 1, score: 0, coins: 0, hp: 5, maxHp: 5, allies: 0, gameOver: false, durationMs: 0 };
   private listener: Listener;
@@ -48,10 +58,21 @@ export class GameEngine {
   private pointer = { active: false, x: 0 };
   private detach: (() => void) | null = null;
 
-  constructor(canvas: HTMLCanvasElement, listener: Listener) {
+  constructor(canvas: HTMLCanvasElement, listener: Listener, upgrades: Upgrades = DEFAULT_UPGRADES) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d")!;
     this.listener = listener;
+    this.upgrades = upgrades;
+    this.applyUpgrades();
+  }
+
+  private applyUpgrades() {
+    this.player.damage = 1 + this.upgrades.damage;
+    this.player.fireRate = 6 + this.upgrades.fireRate;
+    const maxHp = 5 + this.upgrades.maxHp;
+    this.state.maxHp = maxHp;
+    this.state.hp = maxHp;
+    this.state.allies = this.upgrades.startAllies;
   }
 
   start() {
@@ -71,11 +92,19 @@ export class GameEngine {
     this.deaths = [];
     this.bloods = [];
     this.gates = [];
+    this.barrels = [];
+    this.explosions = [];
     this.fireAccum = 0;
     this.enemyAccum = 0;
     this.gateAccum = 0;
+    this.bossAccum = 0;
+    this.barrelAccum = 0;
+    this.shakeT = 0;
+    this.waveKills = 0;
+    this.spawnCount = 0;
     this.muzzleFlash = 0;
     this.state = { wave: 1, score: 0, coins: 0, hp: 5, maxHp: 5, allies: 0, gameOver: false, durationMs: 0 };
+    this.applyUpgrades();
     this.player.pos.x = 0;
     this.player.pos.y = this.playerScreenY;
     this.runStartMs = performance.now();
@@ -186,6 +215,35 @@ export class GameEngine {
     const rightVal = posOnLeft ? neg : pos;
     this.gates.push({ pairId: id, side: "left", y, value: leftVal, passed: false });
     this.gates.push({ pairId: id, side: "right", y, value: rightVal, passed: false });
+  }
+
+  private explodeBarrel(ba: Barrel) {
+    const bx = this.toScreenX(ba.pos.x, ba.pos.y);
+    const sc = this.scaleAt(ba.pos.y);
+    const aoeScreen = 110 * sc;
+    this.explosions.push({ pos: { x: bx, y: ba.pos.y }, t: 0, radius: aoeScreen });
+    this.shakeT = 0.25;
+    playSound("boss");
+
+    for (const e of this.enemies) {
+      const ex = this.toScreenX(e.pos.x, e.pos.y);
+      const dx = ex - bx;
+      const dy = e.pos.y - ba.pos.y;
+      if (dx * dx + dy * dy <= aoeScreen * aoeScreen) {
+        e.hp -= 8;
+        e.hitFlash = 0.15;
+        this.spawnBlood(ex, e.pos.y, 6, this.scaleAt(e.pos.y));
+      }
+    }
+    for (const other of this.barrels) {
+      if (other === ba || other.hp <= 0) continue;
+      const ox = this.toScreenX(other.pos.x, other.pos.y);
+      const dx = ox - bx;
+      const dy = other.pos.y - ba.pos.y;
+      if (dx * dx + dy * dy <= aoeScreen * aoeScreen) {
+        other.hp = 0;
+      }
+    }
   }
 
   private applyGate(value: number) {
@@ -302,19 +360,82 @@ export class GameEngine {
     }
     this.gates = this.gates.filter((g) => g.y < this.groundY + 40);
 
+    const waveSpawnInterval = Math.max(0.25, 0.6 / (1 + (this.state.wave - 1) * 0.12));
+    const waveSpeedMul = 0.45 + (this.state.wave - 1) * 0.03;
+
     this.enemyAccum += dt;
-    if (this.enemyAccum > 0.6) {
+    if (this.enemyAccum > waveSpawnInterval) {
       this.enemyAccum = 0;
-      this.enemies.push({
-        pos: { x: (Math.random() - 0.5) * 1.6, y: this.horizonY + 5 },
-        vel: { x: 0, y: ENEMY_SPEED * 0.45 },
-        radius: 14,
-        hp: 1,
-        kind: "grunt",
-        phase: Math.random() * Math.PI * 2,
+      this.spawnCount++;
+      if (this.spawnCount % 5 === 0) {
+        const centerLane = (Math.random() - 0.5) * 1.2;
+        for (let i = -1; i <= 1; i++) {
+          const laneX = Math.max(-0.85, Math.min(0.85, centerLane + i * 0.22));
+          this.enemies.push({
+            pos: { x: laneX, y: this.horizonY + 5 + i * 8 },
+            vel: { x: 0, y: ENEMY_SPEED * waveSpeedMul },
+            radius: 14,
+            hp: 1,
+            kind: "grunt",
+            phase: Math.random() * Math.PI * 2,
+            hitFlash: 0,
+          });
+        }
+      } else {
+        this.enemies.push({
+          pos: { x: (Math.random() - 0.5) * 1.6, y: this.horizonY + 5 },
+          vel: { x: 0, y: ENEMY_SPEED * waveSpeedMul },
+          radius: 14,
+          hp: 1,
+          kind: "grunt",
+          phase: Math.random() * Math.PI * 2,
+          hitFlash: 0,
+        });
+      }
+    }
+
+    this.barrelAccum += dt;
+    if (this.barrelAccum > 5.5) {
+      this.barrelAccum = 0;
+      this.barrels.push({
+        pos: { x: (Math.random() - 0.5) * 1.5, y: this.horizonY + 5 },
+        hp: 2,
         hitFlash: 0,
       });
     }
+    const barrelSpeed = ENEMY_SPEED * 0.45;
+    for (const ba of this.barrels) {
+      ba.pos.y += barrelSpeed * dt;
+      ba.hitFlash = Math.max(0, ba.hitFlash - dt);
+    }
+
+    for (const b of this.bullets) {
+      for (const ba of this.barrels) {
+        if (ba.hp <= 0) continue;
+        const bx = this.toScreenX(b.pos.x, b.pos.y);
+        const ax = this.toScreenX(ba.pos.x, ba.pos.y);
+        const dx = bx - ax;
+        const dy = b.pos.y - ba.pos.y;
+        const r = 16 * this.scaleAt(ba.pos.y);
+        if (dx * dx + dy * dy < r * r) {
+          ba.hp -= 1;
+          ba.hitFlash = 0.08;
+          b.pos.y = this.horizonY - 999;
+          playSound("hit");
+        }
+      }
+    }
+
+    for (const ba of this.barrels) {
+      if (ba.hp > 0) continue;
+      this.explodeBarrel(ba);
+    }
+    this.barrels = this.barrels.filter((ba) => ba.hp > 0 && ba.pos.y < this.groundY + 30);
+
+    for (const ex of this.explosions) ex.t += dt;
+    this.explosions = this.explosions.filter((ex) => ex.t < 0.45);
+
+    this.shakeT = Math.max(0, this.shakeT - dt);
 
     this.bossAccum += dt;
     if (this.bossAccum > 30 && !this.enemies.some((e) => e.kind === "boss")) {
@@ -366,6 +487,14 @@ export class GameEngine {
         const deathRadius = e.radius * sc * (isBoss ? 1.8 : 1);
         this.deaths.push({ pos: { x: ex, y: e.pos.y }, t: 0, radius: deathRadius });
         this.spawnBlood(ex, e.pos.y, isBoss ? 36 : 14, sc * (isBoss ? 1.6 : 1));
+        this.waveKills += isBoss ? 5 : 1;
+        const target = 15 + (this.state.wave - 1) * 5;
+        if (this.waveKills >= target) {
+          this.waveKills = 0;
+          this.state.wave += 1;
+          this.enemyAccum = -1.2;
+          playSound("gate");
+        }
         playSound("kill");
         continue;
       }
@@ -392,9 +521,20 @@ export class GameEngine {
   }
 
   private render() {
+    const { ctx } = this;
+    const shakeActive = this.shakeT > 0;
+    if (shakeActive) {
+      ctx.save();
+      const mag = this.shakeT * 8;
+      ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
+    }
+
     this.drawGround();
     for (const s of this.bloods) this.drawBlood(s);
     for (const d of this.deaths) this.drawDeath(d.pos.x, d.pos.y, d.radius, d.t);
+
+    const barrelsSorted = [...this.barrels].sort((a, b) => a.pos.y - b.pos.y);
+    for (const ba of barrelsSorted) this.drawBarrel(ba);
 
     const gatesSorted = [...this.gates].sort((a, b) => a.y - b.y);
     for (const g of gatesSorted) this.drawGate(g);
@@ -414,7 +554,69 @@ export class GameEngine {
       this.drawSoldierFallback();
     }
 
+    for (const ex of this.explosions) this.drawExplosion(ex);
+
     this.drawVignette();
+    if (shakeActive) this.ctx.restore();
+  }
+
+  private drawBarrel(ba: Barrel) {
+    const { ctx } = this;
+    const sx = this.toScreenX(ba.pos.x, ba.pos.y);
+    const sc = this.scaleAt(ba.pos.y);
+    const w = 28 * sc;
+    const h = 36 * sc;
+    const y = ba.pos.y;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.5)";
+    ctx.beginPath();
+    ctx.ellipse(sx, y + h * 0.45, w * 0.55, w * 0.18, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const flash = ba.hitFlash > 0;
+    const body = ctx.createLinearGradient(sx - w / 2, 0, sx + w / 2, 0);
+    body.addColorStop(0, flash ? "#ffffff" : "#4a1414");
+    body.addColorStop(0.4, flash ? "#ffeaea" : "#a83030");
+    body.addColorStop(0.65, flash ? "#ffeaea" : "#c04040");
+    body.addColorStop(1, flash ? "#ffffff" : "#4a1414");
+    ctx.fillStyle = body;
+    ctx.fillRect(sx - w / 2, y - h * 0.55, w, h);
+
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(sx - w / 2, y - h * 0.45, w, 2);
+    ctx.fillRect(sx - w / 2, y + h * 0.20, w, 2);
+
+    ctx.fillStyle = "#2e0a0a";
+    ctx.fillRect(sx - w * 0.28, y - h * 0.10, w * 0.56, 2);
+    ctx.fillStyle = "#fff2a0";
+    ctx.font = `bold ${Math.max(10, 14 * sc)}px monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("!", sx, y - h * 0.05);
+    ctx.restore();
+  }
+
+  private drawExplosion(ex: Explosion) {
+    const { ctx } = this;
+    const life = ex.t / 0.45;
+    const r = ex.radius * (0.25 + life * 1.0);
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const g = ctx.createRadialGradient(ex.pos.x, ex.pos.y, 0, ex.pos.x, ex.pos.y, r);
+    g.addColorStop(0, `rgba(255,240,180,${(1 - life) * 0.9})`);
+    g.addColorStop(0.4, `rgba(255,140,40,${(1 - life) * 0.7})`);
+    g.addColorStop(1, `rgba(120,30,10,0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(ex.pos.x, ex.pos.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `rgba(255,200,100,${(1 - life) * 0.8})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ex.pos.x, ex.pos.y, r * 0.9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   private drawCompanions(assets: NonNullable<ReturnType<typeof getAssets>>) {

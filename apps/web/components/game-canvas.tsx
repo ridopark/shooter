@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { GameEngine } from "@/lib/engine";
 import { isMuted, setMuted, stopMusic } from "@/lib/audio";
 import { loadAssets } from "@/lib/assets";
-import { submitRun } from "@/lib/api";
+import { fetchPlayer, submitRun, type Upgrades } from "@/lib/api";
+import { getPlayerId, getPlayerName } from "@/lib/player";
+import { Leaderboard } from "@/components/leaderboard";
 import type { GameState } from "@/lib/types";
 
 export function GameCanvas() {
@@ -21,10 +23,16 @@ export function GameCanvas() {
     setMutedUI(isMuted());
 
     let cancelled = false;
-    loadAssets().then(() => {
+    const playerId = getPlayerId();
+    Promise.all([
+      loadAssets(),
+      fetchPlayer(playerId)
+        .then((p) => p.upgrades)
+        .catch((): Upgrades => ({ damage: 0, fireRate: 0, maxHp: 0, startAllies: 0 })),
+    ]).then(([, upgrades]) => {
       if (cancelled) return;
       setReady(true);
-      const engine = new GameEngine(canvas, setState);
+      const engine = new GameEngine(canvas, setState, upgrades);
       engineRef.current = engine;
       engine.start();
     });
@@ -40,9 +48,9 @@ export function GameCanvas() {
   useEffect(() => {
     if (!state?.gameOver || submittedRef.current) return;
     submittedRef.current = true;
-    const playerName = localStorage.getItem("shooter.playerName") || "anon";
     submitRun({
-      playerName,
+      playerId: getPlayerId(),
+      playerName: getPlayerName(),
       score: state.score,
       wavesBeaten: state.wave,
       coinsEarned: state.coins,
@@ -111,6 +119,9 @@ export function GameCanvas() {
             >
               Retry
             </button>
+            <div className="mt-2 w-full">
+              <Leaderboard limit={5} title="Top 5" />
+            </div>
           </div>
         </div>
       )}

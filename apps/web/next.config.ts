@@ -12,6 +12,8 @@ const nextConfig: NextConfig = {
           return [
             { source: "/api/runs", destination: `${backendUrl}/runs` },
             { source: "/api/leaderboard", destination: `${backendUrl}/leaderboard` },
+            { source: "/api/player/:id", destination: `${backendUrl}/player/:id` },
+            { source: "/api/player/:id/buy", destination: `${backendUrl}/player/:id/buy` },
           ];
         },
       }

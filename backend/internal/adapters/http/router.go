@@ -2,12 +2,15 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/rs/zerolog"
 
 	"github.com/ridopark/shooter/backend/internal/app"
+	"github.com/ridopark/shooter/backend/internal/domain"
 )
 
 func NewRouter(svc *app.Service, log zerolog.Logger) http.Handler {
@@ -48,6 +51,50 @@ func NewRouter(svc *app.Service, log zerolog.Logger) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, entries)
+	})
+
+	mux.HandleFunc("GET /player/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" {
+			http.Error(w, "missing id", http.StatusBadRequest)
+			return
+		}
+		p, err := svc.GetPlayer(id)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, p)
+	})
+
+	mux.HandleFunc("POST /player/{id}/buy", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" {
+			http.Error(w, "missing id", http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			Upgrade string `json:"upgrade"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		p, err := svc.BuyUpgrade(id, domain.UpgradeKind(body.Upgrade))
+		if errors.Is(err, app.ErrUnknownUpgrade) {
+			http.Error(w, "unknown upgrade", http.StatusBadRequest)
+			return
+		}
+		if errors.Is(err, app.ErrNotEnoughCoins) {
+			http.Error(w, "not enough coins", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			log.Error().Err(err).Msg("buy upgrade failed")
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, p)
 	})
 
 	return cors(mux)

@@ -22,9 +22,10 @@ func main() {
 	cfg := config.Load()
 
 	runStore := store.NewMemoryRunStore()
+	playerStore := store.NewMemoryPlayerStore()
 	notifier := discord.New(cfg.DiscordWebhookURL, log)
 
-	svc := app.NewService(runStore, notifier, log)
+	svc := app.NewService(runStore, playerStore, notifier, log)
 
 	mux := httpadapter.NewRouter(svc, log)
 	server := &http.Server{
