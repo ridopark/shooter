@@ -20,7 +20,7 @@ func NewRouter(svc *app.Service, log zerolog.Logger) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	mux.HandleFunc("POST /runs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/runs", func(w http.ResponseWriter, r *http.Request) {
 		var in app.SubmitRunInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
@@ -38,7 +38,7 @@ func NewRouter(svc *app.Service, log zerolog.Logger) http.Handler {
 		writeJSON(w, http.StatusCreated, run)
 	})
 
-	mux.HandleFunc("GET /leaderboard", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/leaderboard", func(w http.ResponseWriter, r *http.Request) {
 		limit := 10
 		if q := r.URL.Query().Get("limit"); q != "" {
 			if n, err := strconv.Atoi(q); err == nil && n > 0 && n <= 100 {
@@ -53,7 +53,7 @@ func NewRouter(svc *app.Service, log zerolog.Logger) http.Handler {
 		writeJSON(w, http.StatusOK, entries)
 	})
 
-	mux.HandleFunc("GET /player/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/player/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.PathValue("id"))
 		if id == "" {
 			http.Error(w, "missing id", http.StatusBadRequest)
@@ -67,7 +67,7 @@ func NewRouter(svc *app.Service, log zerolog.Logger) http.Handler {
 		writeJSON(w, http.StatusOK, p)
 	})
 
-	mux.HandleFunc("POST /player/{id}/buy", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/player/{id}/buy", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.PathValue("id"))
 		if id == "" {
 			http.Error(w, "missing id", http.StatusBadRequest)

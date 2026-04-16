@@ -1,0 +1,144 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Test
+        working-directory: backend
+        run: go test ./...
+
+      - name: Build (verify compilation)
+        working-directory: backend
+        run: GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/shooter-server
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Build static export
+        working-directory: apps/web
+        run: STATIC_EXPORT=1 NEXT_PUBLIC_API_URL=https://shooter-api.ridopark.com npm run build
+
+      - name: Upload frontend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-out
+          path: apps/web/out/
+
+  deploy-frontend:
+    needs: [test, frontend-build]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-out
+          path: out/
+
+      - name: Deploy to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler pages deploy out/ --project-name=shooter
+
+  deploy-backend:
+    needs: [test]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Build arm64 binary
+        working-directory: backend
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o shooter-server ./cmd/shooter-server
+
+      - name: Ensure target dir on OCI
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script: |
+            sudo mkdir -p /opt/shooter
+            sudo chown ubuntu:ubuntu /opt/shooter
+
+      - name: Copy binary to OCI
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          source: backend/shooter-server
+          target: /opt/shooter/
+          strip_components: 1
+
+      - name: Install/restart service
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script: |
+            if [ ! -f /opt/shooter/.env ]; then
+              cat > /opt/shooter/.env << 'ENVEOF'
+            PORT=8083
+            DISCORD_WEBHOOK_URL=${{ secrets.DISCORD_WEBHOOK_URL }}
+            ENV=production
+            ENVEOF
+            fi
+
+            if [ ! -f /etc/systemd/system/shooter-server.service ]; then
+              sudo tee /etc/systemd/system/shooter-server.service << 'SVCEOF'
+            [Unit]
+            Description=Shooter Server
+            After=network.target
+
+            [Service]
+            Type=simple
+            User=ubuntu
+            WorkingDirectory=/opt/shooter
+            ExecStart=/opt/shooter/shooter-server
+            EnvironmentFile=/opt/shooter/.env
+            Restart=on-failure
+            RestartSec=5
+            ProtectSystem=strict
+            ReadWritePaths=/opt/shooter
+            NoNewPrivileges=true
+            PrivateTmp=true
+
+            [Install]
+            WantedBy=multi-user.target
+            SVCEOF
+              sudo systemctl daemon-reload
+              sudo systemctl enable shooter-server
+            fi
+
+            chmod +x /opt/shooter/shooter-server
+            sudo systemctl restart shooter-server
+            sleep 2
+            sudo systemctl is-active shooter-server
+            curl -sf http://localhost:8083/health && echo "health ok"

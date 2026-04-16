@@ -1,7 +1,4 @@
-const BASE =
-  typeof window !== "undefined" && process.env.NEXT_PUBLIC_BACKEND_URL
-    ? process.env.NEXT_PUBLIC_BACKEND_URL
-    : "";
+export const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
 export type LeaderboardEntry = {
   rank: number;
@@ -33,7 +30,7 @@ export async function submitRun(body: {
   coinsEarned: number;
   durationMs: number;
 }) {
-  const r = await fetch(`${BASE}/api/runs`, {
+  const r = await fetch(`${API_URL}/api/runs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -43,19 +40,19 @@ export async function submitRun(body: {
 }
 
 export async function fetchLeaderboard(limit = 10): Promise<LeaderboardEntry[]> {
-  const r = await fetch(`${BASE}/api/leaderboard?limit=${limit}`);
+  const r = await fetch(`${API_URL}/api/leaderboard?limit=${limit}`);
   if (!r.ok) throw new Error("leaderboard failed");
   return r.json();
 }
 
 export async function fetchPlayer(id: string): Promise<Player> {
-  const r = await fetch(`${BASE}/api/player/${encodeURIComponent(id)}`);
+  const r = await fetch(`${API_URL}/api/player/${encodeURIComponent(id)}`);
   if (!r.ok) throw new Error("player fetch failed");
   return r.json();
 }
 
 export async function buyUpgrade(id: string, upgrade: UpgradeKind): Promise<Player> {
-  const r = await fetch(`${BASE}/api/player/${encodeURIComponent(id)}/buy`, {
+  const r = await fetch(`${API_URL}/api/player/${encodeURIComponent(id)}/buy`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ upgrade }),

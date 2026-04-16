@@ -10,10 +10,7 @@ const nextConfig: NextConfig = {
         async rewrites() {
           const backendUrl = process.env.BACKEND_URL || "http://localhost:8083";
           return [
-            { source: "/api/runs", destination: `${backendUrl}/runs` },
-            { source: "/api/leaderboard", destination: `${backendUrl}/leaderboard` },
-            { source: "/api/player/:id", destination: `${backendUrl}/player/:id` },
-            { source: "/api/player/:id/buy", destination: `${backendUrl}/player/:id/buy` },
+            { source: "/api/:path*", destination: `${backendUrl}/api/:path*` },
           ];
         },
       }
