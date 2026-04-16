@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GameEngine } from "@/lib/engine";
 import { isMuted, setMuted, stopMusic } from "@/lib/audio";
 import { loadAssets } from "@/lib/assets";
@@ -10,12 +10,14 @@ import { Leaderboard } from "@/components/leaderboard";
 import type { GameState } from "@/lib/types";
 
 export function GameCanvas() {
+  const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const submittedRef = useRef(false);
   const [state, setState] = useState<GameState | null>(null);
   const [muted, setMutedUI] = useState(false);
   const [ready, setReady] = useState(false);
+  const [isFs, setIsFs] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -46,6 +48,12 @@ export function GameCanvas() {
   }, []);
 
   useEffect(() => {
+    const onFsChange = () => setIsFs(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  useEffect(() => {
     if (!state?.gameOver || submittedRef.current) return;
     submittedRef.current = true;
     submitRun({
@@ -66,16 +74,26 @@ export function GameCanvas() {
     setMutedUI(next);
   }
 
+  const toggleFullscreen = useCallback(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      el.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
   function retry() {
     submittedRef.current = false;
     engineRef.current?.reset();
   }
 
   return (
-    <div className="relative w-full h-[100dvh] max-w-[480px] mx-auto">
+    <div ref={wrapRef} className="relative w-full h-[100dvh] max-w-[480px] mx-auto bg-gray-900 no-touch">
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 w-full h-full bg-gray-900 touch-none select-none"
+        className="absolute inset-0 w-full h-full select-none"
       />
       {!ready && (
         <div className="absolute inset-0 flex items-center justify-center text-gray-400 text-sm pointer-events-none">
@@ -83,27 +101,35 @@ export function GameCanvas() {
         </div>
       )}
       {state && (
-        <div className="absolute top-2 left-2 right-2 flex justify-between items-center text-sm font-bold">
-          <span className="pointer-events-none text-red-400">
-            HP {state.hp}/{state.maxHp}
+        <div className="absolute top-0 left-0 right-0 flex justify-between items-center gap-1 text-xs sm:text-sm font-bold px-2 pt-2 safe-top">
+          <span className="pointer-events-none text-red-400 whitespace-nowrap">
+            {"\u2764"} {state.hp}/{state.maxHp}
           </span>
-          <span className="pointer-events-none text-blue-300">x{1 + state.allies}</span>
-          <span className="pointer-events-none">Score {state.score}</span>
-          <span className="pointer-events-none text-yellow-300">Coins {state.coins}</span>
+          <span className="pointer-events-none text-blue-300 whitespace-nowrap">x{1 + state.allies}</span>
+          <span className="pointer-events-none whitespace-nowrap">W{state.wave}</span>
+          <span className="pointer-events-none whitespace-nowrap">{state.score}</span>
+          <span className="pointer-events-none text-yellow-300 whitespace-nowrap">{state.coins}c</span>
           <button
             onClick={toggleMute}
-            className="px-2 py-1 bg-black/40 rounded text-white"
+            className="px-2 py-1 bg-black/50 rounded text-white leading-none"
             aria-label={muted ? "Unmute" : "Mute"}
           >
-            {muted ? "Off" : "On"}
+            {muted ? "\uD83D\uDD07" : "\uD83D\uDD0A"}
+          </button>
+          <button
+            onClick={toggleFullscreen}
+            className="px-2 py-1 bg-black/50 rounded text-white leading-none"
+            aria-label={isFs ? "Exit fullscreen" : "Fullscreen"}
+          >
+            {isFs ? "\u2922" : "\u26F6"}
           </button>
         </div>
       )}
       {state?.gameOver && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/75">
-          <div className="flex flex-col items-center gap-4 p-6 rounded-lg bg-gray-900 border border-red-600/40 text-white max-w-xs w-full">
+        <div className="absolute inset-0 flex items-center justify-center bg-black/75 overflow-y-auto p-4 safe-top safe-bottom">
+          <div className="flex flex-col items-center gap-3 p-5 rounded-lg bg-gray-900 border border-red-600/40 text-white w-full max-w-xs">
             <div className="text-2xl font-bold text-red-400">You Died</div>
-            <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
+            <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm w-full">
               <span className="text-gray-400">Score</span>
               <span className="text-right">{state.score}</span>
               <span className="text-gray-400">Wave</span>
@@ -115,11 +141,11 @@ export function GameCanvas() {
             </div>
             <button
               onClick={retry}
-              className="mt-2 px-6 py-2 bg-red-600 hover:bg-red-500 rounded font-bold"
+              className="w-full px-6 py-3 bg-red-600 hover:bg-red-500 active:bg-red-700 rounded font-bold"
             >
               Retry
             </button>
-            <div className="mt-2 w-full">
+            <div className="w-full">
               <Leaderboard limit={5} title="Top 5" />
             </div>
           </div>

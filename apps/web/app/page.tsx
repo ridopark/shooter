@@ -5,20 +5,22 @@ import { Upgrades } from "@/components/upgrades";
 
 export default function Home() {
   return (
-    <main className="flex-1 flex flex-col items-center justify-center gap-6 p-8">
-      <h1 className="text-4xl font-bold">Shooter</h1>
-      <p className="max-w-md text-center text-gray-400 text-sm">
-        The vertical shooter those mobile ads actually promised. Drag to move, auto-fire, pick the best gates, beat the boss.
-      </p>
-      <PlayerName />
-      <Link
-        href="/play"
-        className="px-8 py-3 bg-emerald-500 hover:bg-emerald-400 text-gray-950 font-bold rounded-lg"
-      >
-        Play Now
-      </Link>
-      <Upgrades />
-      <Leaderboard limit={10} />
+    <main className="flex-1 w-full overflow-y-auto">
+      <div className="mx-auto w-full max-w-sm flex flex-col items-center gap-5 px-4 py-8 safe-top safe-bottom">
+        <h1 className="text-3xl sm:text-4xl font-bold">Shooter</h1>
+        <p className="text-center text-gray-400 text-sm max-w-xs">
+          The vertical shooter those mobile ads actually promised. Drag to move, auto-fire, pick the best gates.
+        </p>
+        <PlayerName />
+        <Link
+          href="/play"
+          className="w-full max-w-xs text-center px-8 py-4 bg-emerald-500 hover:bg-emerald-400 active:bg-emerald-600 text-gray-950 font-bold rounded-lg text-lg"
+        >
+          Play Now
+        </Link>
+        <Upgrades />
+        <Leaderboard limit={10} />
+      </div>
     </main>
   );
 }
