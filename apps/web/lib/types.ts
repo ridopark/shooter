@@ -20,13 +20,17 @@ export type Bullet = {
   hitEnemies?: Set<Enemy>;
 };
 
+export type ZombieKind = "grunt" | "runner" | "tank" | "spitter" | "exploder" | "splitter" | "boss";
+
 export type Enemy = {
   pos: Vec2;
   vel: Vec2;
   radius: number;
   hp: number;
   maxHp: number;
-  kind: "grunt" | "runner" | "tank" | "spitter" | "exploder" | "splitter" | "boss";
+  kind: ZombieKind | "truck";
+  /** Screen-space angle a truck's turret points; unused by zombies. */
+  aim: number;
   phase: number;
   hitFlash: number;
   slowT: number;
@@ -36,6 +40,8 @@ export type Enemy = {
 export type Spit = {
   pos: Vec2;
   vel: Vec2;
+  /** A truck's cannon shell: bursts where it lands and hits harder. */
+  shell?: boolean;
 };
 
 export type DeathFX = {
@@ -54,6 +60,19 @@ export type Barrel = {
   pos: Vec2;
   hp: number;
   hitFlash: number;
+  /** Facing angle and how fast it is turning, in radians. */
+  spin: number;
+  spinV: number;
+  /** Side-to-side rock after a hit; decays to 0. */
+  wobble: number;
+};
+
+export type Drone = {
+  /** Ground position: lane x and screen y, like everything else on the road. */
+  pos: Vec2;
+  /** Screen-space angle it faces. */
+  aim: number;
+  cooldown: number;
 };
 
 export type Explosion = {
@@ -75,7 +94,7 @@ export type Mods = { fireRate: number; damage: number; pierce: number; spread: n
 export type GateKind = "allies" | "mult" | "heal" | keyof Mods;
 
 export type Particle = {
-  kind: "spark" | "smoke" | "gib" | "blood" | "casing";
+  kind: "spark" | "smoke" | "gib" | "blood" | "casing" | "debris";
   pos: Vec2;
   vel: Vec2;
   t: number;

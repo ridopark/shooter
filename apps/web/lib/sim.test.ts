@@ -5,7 +5,7 @@ import type { Enemy, Gate, GameState } from "./types";
 const TICK = 0.001;
 
 function enemy(kind: Enemy["kind"], x: number, y: number, hp = 1): Enemy {
-  return { pos: { x, y }, vel: { x: 0, y: 0 }, radius: 14, hp, maxHp: hp, kind, phase: 0, hitFlash: 0, slowT: 0, cooldown: 99 };
+  return { pos: { x, y }, vel: { x: 0, y: 0 }, radius: 14, hp, maxHp: hp, kind, phase: 0, hitFlash: 0, slowT: 0, cooldown: 99, aim: Math.PI / 2 };
 }
 
 function gate(side: Gate["side"], y: number, kind: Gate["kind"], value: number): Gate {
@@ -252,6 +252,83 @@ describe("Simulation", () => {
       reachWaveTwo();
       expect(sim.state.perkChoices).not.toContain("guard");
       expect(sim.state.perkChoices).not.toContain("secondWind");
+    });
+  });
+
+  describe("armored truck", () => {
+    function truck() {
+      const t = enemy("truck", 0, 300, 500);
+      sim.enemies.push(t);
+      sim.enemyAccum = -100;
+      sim.bossAccum = -100;
+      return t;
+    }
+
+    it("turns its turret toward the player at a limited rate", () => {
+      const t = truck();
+      sim.player.pos.x = 0.8;
+      sim.update(0.05);
+      const afterOneTick = t.aim;
+      expect(afterOneTick).toBeLessThan(Math.PI / 2);
+      expect(Math.PI / 2 - afterOneTick).toBeLessThan(0.05);
+      run(sim, 2);
+      expect(t.aim).toBeLessThan(afterOneTick);
+    });
+
+    it("hits a player who stays where the barrel points", () => {
+      const t = truck();
+      sim.player.pos.x = 0;
+      t.cooldown = 0;
+      run(sim, 1.5, 0.01);
+      expect(sim.state.hp).toBe(3);
+    });
+
+    it("misses a player who steps aside after the shot", () => {
+      const t = truck();
+      sim.player.pos.x = 0;
+      t.cooldown = 0;
+      sim.update(0.01);
+      expect(sim.spits).toHaveLength(1);
+      sim.player.pos.x = 0.6;
+      run(sim, 1.5, 0.01);
+      expect(sim.spits).toHaveLength(0);
+      expect(sim.state.hp).toBe(5);
+    });
+
+    it("counts as the boss, so no second one arrives while it lives", () => {
+      truck();
+      sim.bossAccum = 31;
+      sim.update(0.05);
+      expect(sim.enemies).toHaveLength(1);
+    });
+  });
+
+  describe("stacked props", () => {
+    it("has a gun drone turn toward the nearest zombie and shoot it", () => {
+      sim.state.perks.drone = 1;
+      const target = enemy("tank", 0.4, sim.playerScreenY - 200, 5);
+      sim.enemies.push(target);
+      sim.enemyAccum = -10;
+      run(sim, 1.5, 0.01);
+      expect(sim.drones).toHaveLength(1);
+      expect(target.hp).toBeLessThan(5);
+    });
+
+    it("leaves a drone idle when nothing is in range", () => {
+      sim.state.perks.drone = 1;
+      sim.enemyAccum = -10;
+      run(sim, 0.5, 0.01);
+      expect(sim.drones[0].aim).toBeCloseTo(-Math.PI / 2);
+    });
+
+    it("spins and rocks a barrel that is shot", () => {
+      const barrel = { pos: { x: 0.5, y: 400 }, hp: 2, hitFlash: 0, spin: 0, spinV: 0, wobble: 0 };
+      sim.barrels.push(barrel);
+      sim.bullets.push({ pos: { x: 0.5, y: 400 }, vel: { x: 0, y: 0 }, damage: 1, pierce: 0, bounces: 0 });
+      sim.update(TICK);
+      expect(barrel.hp).toBe(1);
+      expect(Math.abs(barrel.spinV)).toBeGreaterThan(0);
+      expect(barrel.wobble).toBeGreaterThan(0);
     });
   });
 

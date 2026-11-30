@@ -173,6 +173,10 @@ export function playSound(event: string) {
       tone(1200, 300, 0.25, "triangle", 0.3);
       noise(0.12, 0.15, "highpass", 4000);
       break;
+    case "cannon":
+      tone(110, 35, 0.3, "sawtooth", 0.4);
+      noise(0.18, 0.35, "lowpass", 1200);
+      break;
     case "spit":
       tone(520, 180, 0.16, "sawtooth", 0.16);
       break;

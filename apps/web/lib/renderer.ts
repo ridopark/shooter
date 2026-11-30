@@ -1,6 +1,7 @@
-import { getAssets } from "./assets";
+import { getAssets, type Assets } from "./assets";
 import { BANNER_TIME, DEATH_TIME, KINDS, MAX_VISIBLE_ALLIES, PICKUPS, gateStyle, type Simulation } from "./sim";
-import type { Barrel, BloodSplat, Bullet, Enemy, Explosion, Floater, Gate, Particle, Pickup, Spit } from "./types";
+import { SQUASH } from "./stack";
+import type { Barrel, BloodSplat, Bullet, Drone, Enemy, Explosion, Floater, Gate, Particle, Pickup, Spit } from "./types";
 
 // Sprite scales are tuned for strips this tall; a strip of another height is scaled to match.
 const SPRITE_HEIGHT = 128;
@@ -14,6 +15,8 @@ export class Renderer {
 
   render() {
     const { ctx, sim } = this;
+    const assets = getAssets();
+    if (!assets) return;
     const shakeActive = sim.shakeT > 0;
     if (shakeActive) {
       ctx.save();
@@ -27,15 +30,11 @@ export class Renderer {
     this.drawGunLight();
 
     // Everything standing on the road is drawn far to near, so nearer things overlap farther ones.
-    const assets = getAssets();
     const standing: { y: number; draw: () => void }[] = [
-      ...sim.barrels.map((ba) => ({ y: ba.pos.y, draw: () => this.drawBarrel(ba) })),
-      ...sim.pickups.map((p) => ({ y: p.pos.y, draw: () => this.drawPickup(p) })),
+      ...sim.barrels.map((ba) => ({ y: ba.pos.y, draw: () => this.drawBarrel(ba, assets) })),
+      ...sim.pickups.map((p) => ({ y: p.pos.y, draw: () => this.drawPickup(p, assets) })),
       ...sim.gates.map((g) => ({ y: g.y, draw: () => this.drawGate(g) })),
-      ...sim.enemies.map((e) => ({
-        y: e.pos.y,
-        draw: () => (assets ? this.drawZombieSprite(e, assets) : this.drawZombieFallback(e)),
-      })),
+      ...sim.enemies.map((e) => ({ y: e.pos.y, draw: () => this.drawZombieSprite(e, assets) })),
     ];
     standing.sort((a, b) => a.y - b.y);
     for (const item of standing) item.draw();
@@ -44,15 +43,16 @@ export class Renderer {
     for (const sp of sim.spits) this.drawSpit(sp);
     this.drawFog();
 
-    if (assets) {
-      this.drawCompanions(assets);
-      this.drawSoldierSprite(assets);
-    } else {
-      this.drawSoldierFallback();
-    }
+    // The squad and its drones share the bottom of the road, so they are sorted the same way.
+    const squad = [
+      { y: sim.playerScreenY, draw: () => this.drawSquad(assets) },
+      ...sim.drones.map((d) => ({ y: d.pos.y, draw: () => this.drawDrone(d, assets) })),
+    ];
+    squad.sort((a, b) => a.y - b.y);
+    for (const item of squad) item.draw();
 
     for (const ex of sim.explosions) this.drawExplosion(ex);
-    for (const p of sim.particles) this.drawParticle(p);
+    for (const p of sim.particles) this.drawParticle(p, assets);
     this.drawEmbers();
     for (const f of sim.floaters) this.drawFloater(f);
 
@@ -84,7 +84,7 @@ export class Renderer {
     this.glow(x, sim.playerScreenY - 30, spread, "255,190,110", 0.16, 0.6);
   }
 
-  private drawParticle(p: Particle) {
+  private drawParticle(p: Particle, assets: Assets) {
     const { ctx } = this;
     const fade = 1 - p.t / p.life;
     ctx.save();
@@ -104,6 +104,9 @@ export class Renderer {
       g.addColorStop(1, "rgba(70,62,56,0)");
       ctx.fillStyle = g;
       ctx.fillRect(p.pos.x - r, p.pos.y - r, r * 2, r * 2);
+    } else if (p.kind === "debris") {
+      ctx.globalAlpha = Math.min(1, fade * 3);
+      assets.stacks.debris.draw(ctx, p.pos.x, p.pos.y, p.size, p.t * 14);
     } else if (p.kind === "casing") {
       ctx.translate(p.pos.x, p.pos.y);
       ctx.rotate(p.t * 22);
@@ -218,7 +221,8 @@ export class Renderer {
     const lx = this.sim.toScreenX(landLane, this.sim.playerScreenY);
     const pulse = 0.5 + Math.sin(this.sim.t * 14) * 0.25;
     ctx.save();
-    ctx.strokeStyle = `rgba(120,255,90,${pulse})`;
+    const rgb = sp.shell ? "255,90,50" : "120,255,90";
+    ctx.strokeStyle = `rgba(${rgb},${pulse})`;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.ellipse(lx, this.sim.playerScreenY + 14, 22, 8, 0, 0, Math.PI * 2);
@@ -228,30 +232,37 @@ export class Renderer {
     const r = 7 * this.sim.scaleAt(sp.pos.y) + 2;
     ctx.globalCompositeOperation = "lighter";
     const g = ctx.createRadialGradient(sx, sp.pos.y, 0, sx, sp.pos.y, r * 2.5);
-    g.addColorStop(0, "rgba(200,255,150,1)");
-    g.addColorStop(0.4, "rgba(90,230,60,0.8)");
-    g.addColorStop(1, "rgba(90,230,60,0)");
+    g.addColorStop(0, "rgba(255,255,220,1)");
+    g.addColorStop(0.4, `rgba(${rgb},0.8)`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
     ctx.fillStyle = g;
     ctx.fillRect(sx - r * 2.5, sp.pos.y - r * 2.5, r * 5, r * 5);
     ctx.restore();
   }
 
-  private drawPickup(p: Pickup) {
-    const { ctx } = this;
-    const sx = this.sim.toScreenX(p.pos.x, p.pos.y);
-    const r = 15 * this.sim.scaleAt(p.pos.y) * (1 + Math.sin(this.sim.t * 7) * 0.08);
+  private drawPickup(p: Pickup, assets: Assets) {
+    const { ctx, sim } = this;
+    const sx = sim.toScreenX(p.pos.x, p.pos.y);
+    const sc = sim.scaleAt(p.pos.y);
     const color = PICKUPS[p.kind].color;
+    const stack = assets.stacks.pickups[p.kind];
+    const size = sc * 1.5;
+    const base = p.pos.y - (7 + Math.sin(sim.t * 4 + p.pos.x * 9) * 3) * sc;
 
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.beginPath();
+    ctx.ellipse(sx, p.pos.y, 13 * sc, 4.5 * sc, 0, 0, Math.PI * 2);
+    ctx.fill();
+    this.glow(sx, base - stack.height(size) / 2, 36 * sc, color, 0.5);
+    stack.draw(ctx, sx, base, size, sim.t * 2.4);
+
+    // The crate turns, so a flat badge above it keeps the pickup readable at a glance.
+    const r = 7 * sc + 2;
     ctx.save();
-    ctx.translate(sx, p.pos.y);
-    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 2.4);
-    glow.addColorStop(0, `rgba(${color},0.45)`);
-    glow.addColorStop(1, `rgba(${color},0)`);
-    ctx.fillStyle = glow;
-    ctx.fillRect(-r * 2.4, -r * 2.4, r * 4.8, r * 4.8);
+    ctx.translate(sx, base - stack.height(size) - r - 5 * sc);
     ctx.fillStyle = "rgba(10,10,14,0.9)";
     ctx.strokeStyle = `rgb(${color})`;
-    ctx.lineWidth = Math.max(1.5, r * 0.16);
+    ctx.lineWidth = Math.max(1.2, r * 0.16);
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
@@ -287,68 +298,36 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawBarrel(ba: Barrel) {
+  private drawBarrel(ba: Barrel, assets: Assets) {
     const { ctx, sim } = this;
     const sx = sim.toScreenX(ba.pos.x, ba.pos.y);
     const sc = sim.scaleAt(ba.pos.y);
-    const w = 30 * sc;
-    const h = 40 * sc;
-    const y = ba.pos.y;
-    const lid = w * 0.17;
-    const flash = ba.hitFlash > 0;
 
-    ctx.save();
     ctx.fillStyle = "rgba(0,0,0,0.5)";
     ctx.beginPath();
-    ctx.ellipse(sx, y, w * 0.7, w * 0.22, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx, ba.pos.y, 21 * sc, 7 * sc, 0, 0, Math.PI * 2);
     ctx.fill();
+    const lean = Math.sin(sim.t * 30) * ba.wobble * sc;
+    assets.stacks.barrel.draw(ctx, sx, ba.pos.y - 3 * sc, sc * 1.35, ba.spin, lean);
+    if (ba.hitFlash > 0) this.glow(sx, ba.pos.y - 20 * sc, 34 * sc, "255,240,220", 0.7);
+  }
 
-    const body = ctx.createLinearGradient(sx - w / 2, 0, sx + w / 2, 0);
-    body.addColorStop(0, flash ? "#ffffff" : "#5a1512");
-    body.addColorStop(0.35, flash ? "#ffecec" : "#d8402e");
-    body.addColorStop(0.6, flash ? "#ffecec" : "#b22e22");
-    body.addColorStop(1, flash ? "#ffffff" : "#3c0c0a");
-    ctx.fillStyle = body;
-    ctx.beginPath();
-    ctx.ellipse(sx, y - lid, w / 2, lid, 0, 0, Math.PI);
-    ctx.lineTo(sx - w / 2, y - h);
-    ctx.lineTo(sx + w / 2, y - h);
-    ctx.closePath();
-    ctx.fill();
+  private drawDrone(d: Drone, assets: Assets) {
+    const { ctx, sim } = this;
+    const sx = sim.toScreenX(d.pos.x, d.pos.y);
+    const sc = sim.scaleAt(d.pos.y);
+    const y = d.pos.y - (44 + Math.sin(sim.t * 5 + d.pos.x * 7) * 3) * sc;
 
-    ctx.strokeStyle = "rgba(0,0,0,0.45)";
-    ctx.lineWidth = Math.max(1, 2 * sc);
-    for (const k of [0.3, 0.68]) {
-      ctx.beginPath();
-      ctx.ellipse(sx, y - h * k, w / 2, lid, 0, 0, Math.PI);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = flash ? "#ffffff" : "#e8604c";
-    ctx.beginPath();
-    ctx.ellipse(sx, y - h, w / 2, lid, 0, 0, Math.PI * 2);
-    ctx.fill();
     ctx.fillStyle = "rgba(0,0,0,0.35)";
     ctx.beginPath();
-    ctx.ellipse(sx, y - h, w * 0.3, lid * 0.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx, d.pos.y, 14 * sc, 5 * sc, 0, 0, Math.PI * 2);
     ctx.fill();
-
-    const d = w * 0.3;
-    const cy = y - h * 0.5;
-    ctx.fillStyle = "#ffd23a";
-    ctx.beginPath();
-    ctx.moveTo(sx, cy - d);
-    ctx.lineTo(sx + d, cy);
-    ctx.lineTo(sx, cy + d);
-    ctx.lineTo(sx - d, cy);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "#1a1206";
-    ctx.font = `bold ${Math.max(8, 15 * sc)}px monospace`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("!", sx, cy + sc);
-    ctx.restore();
+    // Slices are flattened vertically, so the on-screen aim is stretched back before turning them.
+    const angle = Math.atan2(Math.sin(d.aim) / SQUASH, Math.cos(d.aim));
+    assets.stacks.drone.draw(ctx, sx, y, sc * 1.25, angle);
+    if (d.cooldown > 0.33) {
+      this.glow(sx + Math.cos(d.aim) * 20 * sc, y - 5 * sc + Math.sin(d.aim) * 10 * sc, 14 * sc, "255,220,140", 0.9);
+    }
   }
 
   private drawExplosion(ex: Explosion) {
@@ -381,7 +360,12 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawCompanions(assets: NonNullable<ReturnType<typeof getAssets>>) {
+  private drawSquad(assets: Assets) {
+    this.drawCompanions(assets);
+    this.drawSoldierSprite(assets);
+  }
+
+  private drawCompanions(assets: Assets) {
     const { sim } = this;
     const atlas = assets.soldier;
     const visible = Math.min(sim.state.allies, MAX_VISIBLE_ALLIES);
@@ -468,7 +452,48 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawZombieSprite(e: Enemy, assets: NonNullable<ReturnType<typeof getAssets>>) {
+  private drawTruck(e: Enemy, assets: Assets) {
+    const { ctx, sim } = this;
+    const { truckHull, truckTurret } = assets.stacks;
+    const sx = sim.toScreenX(e.pos.x, e.pos.y);
+    const baseSc = sim.scaleAt(e.pos.y);
+    const sc = baseSc * KINDS.truck.size;
+    const deck = e.pos.y - truckHull.height(sc);
+    const turn = (angle: number) => Math.atan2(Math.sin(angle) / SQUASH, Math.cos(angle));
+
+    ctx.fillStyle = "rgba(0,0,0,0.5)";
+    ctx.beginPath();
+    ctx.ellipse(sx, e.pos.y + 2 * sc, 24 * sc, 18 * sc, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // A thin beam along the barrel shows where the next shell will land, brightening as it loads.
+    const rise = sim.playerScreenY - e.pos.y;
+    if (rise > 160) {
+      const landX = sx + (Math.cos(e.aim) / Math.max(0.2, Math.sin(e.aim))) * rise;
+      const charge = Math.max(0, 1 - e.cooldown / 1.2);
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.strokeStyle = `rgba(255,60,40,${0.3 + charge * 0.5})`;
+      ctx.lineWidth = 1.5 + charge * 2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(sx, deck);
+      ctx.lineTo(landX, sim.playerScreenY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    truckHull.draw(ctx, sx, e.pos.y, sc, turn(Math.PI / 2 + Math.sin(sim.t * 2 + e.phase) * 0.04));
+    truckTurret.draw(ctx, sx, deck, sc, turn(e.aim));
+    if (e.cooldown > 2.48) {
+      this.glow(sx + Math.cos(e.aim) * 34 * sc, deck - 4 * sc + Math.sin(e.aim) * 17 * sc, 30 * sc, "255,210,130", 1);
+    }
+    if (e.hitFlash > 0) this.glow(sx, deck, 44 * sc, "255,255,255", 0.35);
+    this.drawBossHp(sx, e.pos.y, baseSc, e.hp, truckHull.height(sc) + truckTurret.height(sc) + 6 * sc);
+  }
+
+  private drawZombieSprite(e: Enemy, assets: Assets) {
+    if (e.kind === "truck") return this.drawTruck(e, assets);
     const { ctx, sim } = this;
     const atlas = e.hitFlash > 0 ? assets.zombieFlash[e.kind] : assets.zombies[e.kind];
     const sx = sim.toScreenX(e.pos.x, e.pos.y);
@@ -539,14 +564,7 @@ export class Renderer {
     ctx.closePath();
   }
 
-  private drawZombieFallback(e: Enemy) {
-    const sx = this.sim.toScreenX(e.pos.x, e.pos.y);
-    const sc = this.sim.scaleAt(e.pos.y);
-    const r = e.radius * sc;
-    this.drawZombieProc(sx, e.pos.y, r, e.phase, e.hitFlash);
-  }
-
-  private drawSoldierSprite(assets: NonNullable<ReturnType<typeof getAssets>>) {
+  private drawSoldierSprite(assets: Assets) {
     const { ctx, sim } = this;
     const atlas = assets.soldier;
     const recoil = sim.muzzleFlash > 0 ? 2.5 : 0;
@@ -574,11 +592,6 @@ export class Renderer {
       this.glow(sx + 1, fy, tall * 0.28, "255,170,60", 0.9);
       this.glow(sx + 1, fy, tall * 0.11, "255,250,220", 1);
     }
-  }
-
-  private drawSoldierFallback() {
-    const sx = this.sim.toScreenX(this.sim.player.pos.x, this.sim.playerScreenY);
-    this.drawSoldierProc(sx, this.sim.playerScreenY);
   }
 
   private drawGround() {
@@ -678,6 +691,8 @@ export class Renderer {
       ctx.fill();
     }
 
+    this.drawScenery(span);
+
     const postCount = 5;
     for (let i = 0; i < postCount; i++) {
       const y = this.sim.horizonY + (((i * span) / postCount + this.sim.groundOffset) % span);
@@ -701,6 +716,42 @@ export class Renderer {
         pool.addColorStop(1, "rgba(255,200,120,0)");
         ctx.fillStyle = pool;
         ctx.fillRect(lampX - 40 * sc, y - 14 * sc, 80 * sc, 28 * sc);
+      }
+    }
+  }
+
+  // Wrecks and barriers beside the road. Each slot's shape, angle and distance from the kerb come from
+  // its index and how many times it has wrapped, so the roadside varies without any stored state.
+  private drawScenery(span: number) {
+    const { sim } = this;
+    const assets = getAssets();
+    if (!assets) return;
+    const slots = 4;
+    const props: { y: number; side: number; seed: number }[] = [];
+    for (let i = 0; i < slots; i++) {
+      const travelled = (i * span) / slots + span * 0.13 + sim.groundOffset;
+      for (const side of [-1, 1]) {
+        props.push({
+          y: sim.horizonY + (travelled % span),
+          side,
+          seed: i * 7 + Math.floor(travelled / span) * 13 + (side > 0 ? 5 : 0),
+        });
+      }
+    }
+    props.sort((a, b) => a.y - b.y);
+    for (const { y, side, seed } of props) {
+      const stack = assets.stacks.scenery[seed % assets.stacks.scenery.length];
+      const sc = sim.scaleAt(y);
+      const x = sim.toScreenX(side * (1.24 + (seed % 4) * 0.06), y);
+      this.ctx.fillStyle = "rgba(0,0,0,0.45)";
+      this.ctx.beginPath();
+      this.ctx.ellipse(x, y + 2 * sc, 48 * sc, 17 * sc, 0, 0, Math.PI * 2);
+      this.ctx.fill();
+      stack.draw(this.ctx, x, y, sc * 1.9, seed * 2.39);
+      // Every third wreck is still burning.
+      if (seed % 3 === 0) {
+        const flicker = 0.35 + Math.sin(sim.t * 9 + seed) * 0.12;
+        this.glow(x, y - stack.height(sc * 1.9), 42 * sc, "255,140,50", flicker);
       }
     }
   }
@@ -762,68 +813,6 @@ export class Renderer {
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
     ctx.arc(xNow, yNow, Math.max(1, 2 * scNow), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  private drawSoldierProc(x: number, y: number) {
-    const { ctx } = this;
-    const bob = Math.sin(this.sim.t * 3) * 0.6;
-    const recoil = this.sim.muzzleFlash > 0 ? 2.5 : 0;
-    const r = 18;
-    ctx.save();
-    ctx.translate(x, y + bob + recoil);
-    ctx.fillStyle = "rgba(0,0,0,0.55)";
-    ctx.beginPath();
-    ctx.ellipse(0, 14, 18, 6, 0, 0, Math.PI * 2);
-    ctx.fill();
-    const torsoGrad = ctx.createLinearGradient(-r, 0, r, 0);
-    torsoGrad.addColorStop(0, "#2c3a1e");
-    torsoGrad.addColorStop(0.5, "#45582b");
-    torsoGrad.addColorStop(1, "#2c3a1e");
-    ctx.fillStyle = torsoGrad;
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.75, -6);
-    ctx.lineTo(r * 0.75, -6);
-    ctx.lineTo(r * 0.65, 12);
-    ctx.lineTo(-r * 0.65, 12);
-    ctx.closePath();
-    ctx.fill();
-    const headGrad = ctx.createRadialGradient(-2, -r * 0.9, 1, 0, -r * 0.8, r * 0.6);
-    headGrad.addColorStop(0, "#c9a07a");
-    headGrad.addColorStop(1, "#7a5a3a");
-    ctx.fillStyle = headGrad;
-    ctx.beginPath();
-    ctx.arc(0, -r * 0.7, r * 0.45, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#4a5028";
-    ctx.beginPath();
-    ctx.arc(0, -r * 0.8, r * 0.5, Math.PI, 0);
-    ctx.fill();
-    ctx.fillStyle = "#22221e";
-    ctx.fillRect(-3, -r * 1.8, 6, r * 1.5);
-    ctx.restore();
-  }
-
-  private drawZombieProc(x: number, y: number, r: number, phase: number, hitFlash: number) {
-    const { ctx } = this;
-    const swing = Math.sin(this.sim.t * 5 + phase);
-    const bodyBob = Math.abs(swing) * 1.2;
-    ctx.save();
-    ctx.translate(x, y - bodyBob);
-    ctx.fillStyle = "rgba(0,0,0,0.45)";
-    ctx.beginPath();
-    ctx.ellipse(0, r * 0.95 + bodyBob, r * 0.65, r * 0.22, 0, 0, Math.PI * 2);
-    ctx.fill();
-    const shirtGrad = ctx.createLinearGradient(0, -r * 0.1, 0, r * 0.6);
-    shirtGrad.addColorStop(0, hitFlash > 0 ? "#ffe0e0" : "#7a1a1a");
-    shirtGrad.addColorStop(1, hitFlash > 0 ? "#ffb0b0" : "#3a0a0a");
-    ctx.fillStyle = shirtGrad;
-    ctx.fillRect(-r * 0.6, -r * 0.1, r * 1.2, r * 0.7);
-    const headFill = hitFlash > 0 ? "#ffffff" : "#7da058";
-    ctx.fillStyle = headFill;
-    ctx.beginPath();
-    ctx.arc(0, -r * 0.45, r * 0.46, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }

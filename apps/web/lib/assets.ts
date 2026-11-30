@@ -1,14 +1,15 @@
-import { drawSoldier, drawZombies } from "./art";
+import { drawSoldier, drawStacks, drawZombies, type Stacks } from "./art";
 import { SpriteAtlas, loadExternalAtlas, tintAtlas } from "./sprite";
-import type { Enemy } from "./types";
+import type { ZombieKind } from "./types";
 
-type Kind = Enemy["kind"];
+type Kind = ZombieKind;
 
 export interface Assets {
   zombies: Record<Kind, SpriteAtlas>;
   /** Whited-out copies, shown for a moment when a zombie is hit. */
   zombieFlash: Record<Kind, SpriteAtlas>;
   soldier: SpriteAtlas;
+  stacks: Stacks;
 }
 
 function buildAssets(zombies: Record<Kind, SpriteAtlas>, soldier: SpriteAtlas): Assets {
@@ -17,7 +18,7 @@ function buildAssets(zombies: Record<Kind, SpriteAtlas>, soldier: SpriteAtlas): 
     Kind,
     SpriteAtlas
   >;
-  return { zombies, zombieFlash, soldier };
+  return { zombies, zombieFlash, soldier, stacks: drawStacks() };
 }
 
 // A sprite sheet dropped in via manifest.json has one zombie, so the other kinds are recolors of it.

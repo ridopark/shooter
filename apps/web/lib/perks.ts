@@ -7,6 +7,7 @@ export const PERKS = {
   frenzy: { name: "Frenzy", desc: "Fire faster the higher your combo multiplier.", max: 2 },
   tar: { name: "Tar Rounds", desc: "Hits slow zombies down.", max: 2 },
   guard: { name: "Bodyguards", desc: "A hit costs 3 squad members instead of HP, while you have them.", max: 1 },
+  drone: { name: "Gun Drone", desc: "A drone orbits the squad and shoots the nearest zombie.", max: 2 },
   secondWind: { name: "Second Wind", desc: "Survive one fatal hit and clear the screen.", max: 1 },
 } as const;
 

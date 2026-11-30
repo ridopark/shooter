@@ -3,6 +3,7 @@ import type {
   BloodSplat,
   Bullet,
   DeathFX,
+  Drone,
   Enemy,
   Explosion,
   Floater,
@@ -13,6 +14,7 @@ import type {
   PickupKind,
   Player,
   Spit,
+  Vec2,
 } from "./types";
 import { BULLET_SPEED, ENEMY_SPEED, PLAYER_RADIUS } from "./constants";
 import { playSound, stopMusic } from "./audio";
@@ -30,6 +32,7 @@ export const KINDS = {
   spitter: { score: 25, coins: 2, kills: 1, dmg: 1, radius: 14, speed: 0.7, size: 1.12 },
   exploder: { score: 20, coins: 1, kills: 1, dmg: 2, radius: 15, speed: 1.3, size: 1.15 },
   splitter: { score: 20, coins: 2, kills: 1, dmg: 1, radius: 18, speed: 0.85, size: 1.25 },
+  truck: { score: 300, coins: 60, kills: 5, dmg: 3, radius: 40, speed: 0.14, size: 2.6 },
   boss: { score: 200, coins: 50, kills: 5, dmg: 3, radius: 38, speed: 0.18, size: 2.3 },
 } as const;
 
@@ -41,6 +44,11 @@ export const MAX_VISIBLE_ALLIES = 20;
 const COMBO_WINDOW = 2.5;
 const COMBO_STEP = 15;
 const SPIT_SPEED = 220;
+const SHELL_SPEED = 300;
+/** Radians per second. Slow enough that stepping aside after it settles is a dodge. */
+const TURRET_TURN = 0.8;
+
+const isBoss = (e: Enemy) => e.kind === "boss" || e.kind === "truck";
 
 // Downward pull in px/s^2 and lifetime in seconds for each particle kind. Smoke rises.
 const PARTICLES: Record<Particle["kind"], { gravity: number; life: number }> = {
@@ -49,6 +57,7 @@ const PARTICLES: Record<Particle["kind"], { gravity: number; life: number }> = {
   gib: { gravity: 620, life: 0.8 },
   blood: { gravity: 620, life: 0.45 },
   casing: { gravity: 900, life: 0.6 },
+  debris: { gravity: 620, life: 0.9 },
 };
 
 const BLUE = "80,160,255";
@@ -136,6 +145,7 @@ export class Simulation {
   nextGateId = 1;
   gateAccum = 0;
   bossAccum = 0;
+  bossCount = 0;
   barrelAccum = 0;
   shakeT = 0;
   spawnCount = 0;
@@ -143,6 +153,7 @@ export class Simulation {
   pickups: Pickup[] = [];
   spits: Spit[] = [];
   particles: Particle[] = [];
+  drones: Drone[] = [];
   comboT = 0;
   perkOfferT = 0;
   banner: { text: string; color: string; t: number } | null = null;
@@ -204,6 +215,7 @@ export class Simulation {
     this.enemyAccum = 0;
     this.gateAccum = 0;
     this.bossAccum = 0;
+    this.bossCount = 0;
     this.barrelAccum = 0;
     this.shakeT = 0;
     this.spawnCount = 0;
@@ -212,6 +224,7 @@ export class Simulation {
     this.pickups = [];
     this.spits = [];
     this.particles = [];
+    this.drones = [];
     this.comboT = 0;
     this.perkOfferT = 0;
     this.hurtFlash = 0;
@@ -247,7 +260,8 @@ export class Simulation {
     const t = this.perspT(y);
     const halfFar = this.w * 0.18;
     const halfNear = this.w * 0.52;
-    return halfFar + t * t * (halfNear - halfFar);
+    // Linear in screen height, matching the straight road edges the renderer draws.
+    return halfFar + t * (halfNear - halfFar);
   }
 
   toScreenX(laneX: number, y: number): number {
@@ -296,7 +310,61 @@ export class Simulation {
 
   private explodeBarrel(ba: Barrel) {
     const radius = 110 * this.scaleAt(ba.pos.y) * (1 + this.state.perks.demolition * 0.5);
-    this.blast(this.toScreenX(ba.pos.x, ba.pos.y), ba.pos.y, radius, 8, 0.25);
+    const x = this.toScreenX(ba.pos.x, ba.pos.y);
+    this.blast(x, ba.pos.y, radius, 8, 0.25);
+    this.burst("debris", x, ba.pos.y - 20 * this.scaleAt(ba.pos.y), 7, 280, 1.3 * this.scaleAt(ba.pos.y));
+  }
+
+  /** Nearest living zombie to a screen point within `range` pixels, or null. */
+  private nearestEnemy(x: number, y: number, range: number, skip?: (e: Enemy) => boolean): Enemy | null {
+    let target: Enemy | null = null;
+    let best = range * range;
+    for (const e of this.enemies) {
+      if (e.hp <= 0 || skip?.(e)) continue;
+      const dx = this.toScreenX(e.pos.x, e.pos.y) - x;
+      const dy = e.pos.y - y;
+      if (dx * dx + dy * dy < best) {
+        best = dx * dx + dy * dy;
+        target = e;
+      }
+    }
+    return target;
+  }
+
+  private aimAt(from: Vec2, target: Enemy): Vec2 {
+    const dx = this.toScreenX(target.pos.x, target.pos.y) - this.toScreenX(from.x, from.y);
+    const time = Math.max(0.05, Math.hypot(dx, target.pos.y - from.y) / (BULLET_SPEED * 0.6));
+    return { x: (target.pos.x - from.x) / time, y: (target.pos.y - from.y) / time };
+  }
+
+  private updateDrones(dt: number, firing: boolean) {
+    const count = this.state.perks.drone;
+    while (this.drones.length < count) this.drones.push({ pos: { x: 0, y: 0 }, aim: -Math.PI / 2, cooldown: 0 });
+    this.drones.forEach((d, i) => {
+      const orbit = this.t * 1.6 + i * Math.PI;
+      d.pos.x = Math.max(-0.95, Math.min(0.95, this.player.pos.x + Math.cos(orbit) * 0.22));
+      d.pos.y = this.playerScreenY - 34 + Math.sin(orbit) * 22;
+      d.cooldown -= dt;
+      const sx = this.toScreenX(d.pos.x, d.pos.y);
+      const target = this.nearestEnemy(sx, d.pos.y, 360);
+      const want = target
+        ? Math.atan2(target.pos.y - d.pos.y, this.toScreenX(target.pos.x, target.pos.y) - sx)
+        : -Math.PI / 2;
+      // Turn toward the target by the short way round, so the swivel is visible but quick.
+      const turn = Math.atan2(Math.sin(want - d.aim), Math.cos(want - d.aim));
+      d.aim += turn * Math.min(1, 12 * dt);
+      if (target && firing && d.cooldown <= 0 && Math.abs(turn) < 0.4) {
+        d.cooldown = 0.4;
+        this.bullets.push({
+          pos: { ...d.pos },
+          vel: this.aimAt(d.pos, target),
+          damage: this.player.damage + this.state.mods.damage,
+          pierce: 0,
+          bounces: 0,
+        });
+        playSound("shoot");
+      }
+    });
   }
 
   // Area damage in screen space. Enemies it kills are picked up by the death pass, so blasts can chain.
@@ -338,6 +406,8 @@ export class Simulation {
         return 2;
       case "boss":
         return 50 + w * 10;
+      case "truck":
+        return 80 + w * 14;
       default:
         return 1 + Math.floor((w - 1) / 4);
     }
@@ -345,7 +415,7 @@ export class Simulation {
 
   private makeEnemy(kind: Enemy["kind"], x: number, y: number, radius: number = KINDS[kind].radius): Enemy {
     const hp = this.enemyHp(kind);
-    const waveSpeed = kind === "boss" ? 1 : 0.45 + (this.state.wave - 1) * 0.03;
+    const waveSpeed = kind === "boss" || kind === "truck" ? 1 : 0.45 + (this.state.wave - 1) * 0.03;
     return {
       pos: { x, y },
       vel: { x: 0, y: ENEMY_SPEED * waveSpeed * KINDS[kind].speed },
@@ -357,7 +427,25 @@ export class Simulation {
       hitFlash: 0,
       slowT: 0,
       cooldown: 1.2,
+      aim: Math.PI / 2,
     };
+  }
+
+  private driveTruck(e: Enemy, dt: number) {
+    const sx = this.toScreenX(e.pos.x, e.pos.y);
+    const rise = this.playerScreenY - e.pos.y;
+    const want = Math.atan2(rise, this.toScreenX(this.player.pos.x, this.playerScreenY) - sx);
+    const turn = Math.atan2(Math.sin(want - e.aim), Math.cos(want - e.aim));
+    e.aim += Math.sign(turn) * Math.min(Math.abs(turn), TURRET_TURN * dt);
+    e.cooldown -= dt;
+    if (e.cooldown > 0 || rise < 160 || this.dyingT > 0) return;
+    e.cooldown = 2.6;
+    // The shell flies where the barrel points, not at the player, so it lands wherever the turret had got to.
+    const landX = sx + (Math.cos(e.aim) / Math.max(0.2, Math.sin(e.aim))) * rise;
+    const landLane = Math.max(-1, Math.min(1, this.screenToLaneX(landX, this.playerScreenY)));
+    const time = rise / SHELL_SPEED;
+    this.spits.push({ pos: { ...e.pos }, vel: { x: (landLane - e.pos.x) / time, y: SHELL_SPEED }, shell: true });
+    playSound("cannon");
   }
 
   private rollPerks(): PerkId[] {
@@ -397,20 +485,9 @@ export class Simulation {
   // Sends a spent bullet toward the nearest zombie it has not hit yet.
   private ricochet(b: Bullet, from: Enemy): boolean {
     const bx = this.toScreenX(b.pos.x, b.pos.y);
-    let target: Enemy | null = null;
-    let best = 220 * 220;
-    for (const e of this.enemies) {
-      if (e === from || e.hp <= 0 || b.hitEnemies?.has(e)) continue;
-      const dx = this.toScreenX(e.pos.x, e.pos.y) - bx;
-      const dy = e.pos.y - b.pos.y;
-      if (dx * dx + dy * dy < best) {
-        best = dx * dx + dy * dy;
-        target = e;
-      }
-    }
+    const target = this.nearestEnemy(bx, b.pos.y, 220, (e) => e === from || !!b.hitEnemies?.has(e));
     if (!target) return false;
-    const time = Math.max(0.05, Math.sqrt(best) / (BULLET_SPEED * 0.6));
-    b.vel = { x: (target.pos.x - b.pos.x) / time, y: (target.pos.y - b.pos.y) / time };
+    b.vel = this.aimAt(b.pos, target);
     return true;
   }
 
@@ -704,11 +781,17 @@ export class Simulation {
         pos: { x: (Math.random() - 0.5) * 1.5, y: this.horizonY + 5 },
         hp: 2,
         hitFlash: 0,
+        spin: Math.random() * Math.PI * 2,
+        spinV: 0,
+        wobble: 0,
       });
     }
     for (const ba of this.barrels) {
       ba.pos.y += GROUND_SPEED * dt;
       ba.hitFlash = Math.max(0, ba.hitFlash - dt);
+      ba.spin += ba.spinV * dt;
+      ba.spinV *= Math.exp(-2.5 * dt);
+      ba.wobble *= Math.exp(-6 * dt);
     }
 
     for (const b of this.bullets) {
@@ -722,6 +805,8 @@ export class Simulation {
         if (dx * dx + dy * dy < r * r) {
           ba.hp -= 1;
           ba.hitFlash = 0.08;
+          ba.spinV += (Math.random() < 0.5 ? -1 : 1) * 9;
+          ba.wobble = 0.6;
           this.burst("spark", ax, ba.pos.y - 20 * this.scaleAt(ba.pos.y), 4, 160, 1.6);
           b.pos.y = this.horizonY - 999;
           playSound("hit");
@@ -752,11 +837,16 @@ export class Simulation {
       return p.pos.y < this.groundY + 20;
     });
 
+    this.updateDrones(dt, !dying);
+
     this.bossAccum += dt;
-    if (this.bossAccum > 30 && !this.enemies.some((e) => e.kind === "boss")) {
+    if (this.bossAccum > 30 && !this.enemies.some(isBoss)) {
       this.bossAccum = 0;
-      this.enemies.push(this.makeEnemy("boss", (Math.random() - 0.5) * 0.4, this.horizonY + 5));
-      this.banner = { text: "BOSS INCOMING", color: "#ff5050", t: 0 };
+      this.bossCount += 1;
+      // Every second boss is an armored truck.
+      const kind = this.bossCount % 2 === 0 ? "truck" : "boss";
+      this.enemies.push(this.makeEnemy(kind, (Math.random() - 0.5) * 0.4, this.horizonY + 5));
+      this.banner = { text: kind === "truck" ? "ARMOR INCOMING" : "BOSS INCOMING", color: "#ff5050", t: 0 };
       playSound("boss");
     }
 
@@ -769,6 +859,7 @@ export class Simulation {
         this.spits.push({ pos: { ...e.pos }, vel: { x: (this.player.pos.x - e.pos.x) / time, y: SPIT_SPEED } });
         playSound("spit");
       }
+      if (e.kind === "truck") this.driveTruck(e, dt);
       if (e.kind === "runner") {
         const sway = Math.cos(this.t * 3 + e.phase) * 0.6 * dt;
         e.pos.x = Math.max(-0.85, Math.min(0.85, e.pos.x + sway));
@@ -781,7 +872,18 @@ export class Simulation {
       sp.pos.y += sp.vel.y * dt;
     }
     this.spits = this.spits.filter((sp) => {
-      if (Math.abs(sp.pos.y - this.playerScreenY) < 14 && Math.abs(sp.pos.x - this.player.pos.x) < 0.13) {
+      const inLine = Math.abs(sp.pos.x - this.player.pos.x) < (sp.shell ? 0.16 : 0.13);
+      if (sp.shell) {
+        if (sp.pos.y < this.playerScreenY) return true;
+        const x = this.toScreenX(sp.pos.x, this.playerScreenY);
+        this.explosions.push({ pos: { x, y: this.playerScreenY }, t: 0, radius: 55 });
+        this.burst("spark", x, this.playerScreenY, 12, 240, 2);
+        this.shakeT = Math.max(this.shakeT, 0.2);
+        playSound("explosion");
+        if (inLine) this.hurt(2);
+        return false;
+      }
+      if (Math.abs(sp.pos.y - this.playerScreenY) < 14 && inLine) {
         this.hurt(1);
         return false;
       }
@@ -809,8 +911,12 @@ export class Simulation {
           } else {
             b.pos.y = this.horizonY - 999;
           }
-          this.spawnBlood(ex, e.pos.y, 5, this.scaleAt(e.pos.y));
-          this.burst("blood", ex, e.pos.y - 45 * r / e.radius, 3, 130, 2.2);
+          if (e.kind === "truck") {
+            this.burst("spark", ex, e.pos.y - 30 * this.scaleAt(e.pos.y), 3, 180, 1.6);
+          } else {
+            this.spawnBlood(ex, e.pos.y, 5, this.scaleAt(e.pos.y));
+            this.burst("blood", ex, e.pos.y - (45 * r) / e.radius, 3, 130, 2.2);
+          }
           playSound("hit");
         }
       }
@@ -821,7 +927,7 @@ export class Simulation {
       if (e.hp <= 0) {
         const ex = this.toScreenX(e.pos.x, e.pos.y);
         const sc = this.scaleAt(e.pos.y);
-        const isBoss = e.kind === "boss";
+        const big = isBoss(e);
         const kind = KINDS[e.kind];
         const s = this.state;
         s.combo += 1;
@@ -837,17 +943,22 @@ export class Simulation {
         const gained = Math.round(kind.score * mult * bonus);
         s.score += gained;
         s.coins += kind.coins * bonus;
-        if (isBoss || Math.random() < (e.kind === "tank" ? 0.4 : 0.03) * (1 + this.state.perks.scavenger)) {
+        if (big || Math.random() < (e.kind === "tank" ? 0.4 : 0.03) * (1 + this.state.perks.scavenger)) {
           const drop = PICKUP_KINDS[Math.floor(Math.random() * PICKUP_KINDS.length)];
           this.pickups.push({ pos: { x: e.pos.x, y: e.pos.y }, kind: drop });
         }
-        const deathRadius = e.radius * sc * (isBoss ? 1.8 : 1);
+        const deathRadius = e.radius * sc * (big ? 1.8 : 1);
         this.deaths.push({ pos: { x: ex, y: e.pos.y }, t: 0, radius: deathRadius });
-        this.spawnBlood(ex, e.pos.y, isBoss ? 36 : 14, sc * (isBoss ? 1.6 : 1));
-        this.burst("gib", ex, e.pos.y - 45 * sc * kind.size, isBoss ? 40 : 9, 240 * sc * (isBoss ? 1.6 : 1), 5 * sc * kind.size);
-        this.burst("blood", ex, e.pos.y - 45 * sc * kind.size, isBoss ? 30 : 8, 200 * sc, 2.6);
-        this.addFloater(ex, e.pos.y - e.radius * sc, `+${gained}`, isBoss ? "#ffd24a" : "#fff3c4", isBoss ? 34 : 11 + kind.score * 0.15);
-        if (isBoss) {
+        if (e.kind === "truck") {
+          this.blast(ex, e.pos.y, 150 * sc, 6, 0.5);
+          this.burst("debris", ex, e.pos.y - 30 * sc, 24, 360, 1.8 * sc);
+        } else {
+          this.spawnBlood(ex, e.pos.y, big ? 36 : 14, sc * (big ? 1.6 : 1));
+          this.burst("gib", ex, e.pos.y - 45 * sc * kind.size, big ? 40 : 9, 240 * sc * (big ? 1.6 : 1), 5 * sc * kind.size);
+          this.burst("blood", ex, e.pos.y - 45 * sc * kind.size, big ? 30 : 8, 200 * sc, 2.6);
+        }
+        this.addFloater(ex, e.pos.y - e.radius * sc, `+${gained}`, big ? "#ffd24a" : "#fff3c4", big ? 34 : 11 + kind.score * 0.15);
+        if (big) {
           this.hitStop = 0.12;
           this.shakeT = 0.5;
           this.explosions.push({ pos: { x: ex, y: e.pos.y }, t: 0, radius: 160 * sc });

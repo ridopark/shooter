@@ -1,5 +1,6 @@
 import { SpriteAtlas } from "./sprite";
-import type { Enemy } from "./types";
+import { Stack, makeStack } from "./stack";
+import type { PickupKind, ZombieKind } from "./types";
 
 // Characters are drawn once into sprite strips at load, so the per-frame cost is one drawImage each.
 // Everything is drawn around the feet at (0, 0) with y going up the body as negative.
@@ -182,7 +183,7 @@ function zombie(c: Ctx, phase: number, L: Look) {
   L.crown?.(c, a);
 }
 
-const LOOKS: Record<Enemy["kind"], Look> = {
+const LOOKS: Record<ZombieKind, Look> = {
   grunt: {
     skin: ["#a9c784", "#4f6b3a"], shirt: ["#96433a", "#4a1c18"], pants: "#3b4654",
     bulk: 1, legs: 34, torso: 34, head: 11.5, hunch: 2, stride: 7, reach: true, eyes: "255,60,40",
@@ -370,14 +371,206 @@ function strip(draw: (c: Ctx, phase: number) => void, fps: number): SpriteAtlas 
   return new SpriteAtlas(canvas, W, H, FRAMES, fps, FOOT_Y / H);
 }
 
-export function drawZombies(): Record<Enemy["kind"], SpriteAtlas> {
-  const kinds = Object.keys(LOOKS) as Enemy["kind"][];
+export function drawZombies(): Record<ZombieKind, SpriteAtlas> {
+  const kinds = Object.keys(LOOKS) as ZombieKind[];
   return Object.fromEntries(kinds.map((k) => [k, strip((c, phase) => zombie(c, phase, LOOKS[k]), 10)])) as Record<
-    Enemy["kind"],
+    ZombieKind,
     SpriteAtlas
   >;
 }
 
 export function drawSoldier(): SpriteAtlas {
   return strip(soldier, 10);
+}
+
+// ---- stacked props -------------------------------------------------------------------------------
+// Only the rim of each slice shows below the top one, so the stroke colour is the object's side
+// and the fill colour is its top.
+
+function disc(c: Ctx, r: number, fill: string, rim: string, rimWidth = 2) {
+  c.beginPath();
+  c.arc(0, 0, r, 0, Math.PI * 2);
+  c.fillStyle = fill;
+  c.fill();
+  c.lineWidth = rimWidth;
+  c.strokeStyle = rim;
+  c.stroke();
+}
+
+function slab(c: Ctx, w: number, h: number, fill: string, rim: string) {
+  c.fillStyle = fill;
+  c.strokeStyle = rim;
+  c.lineWidth = 2;
+  c.beginPath();
+  c.roundRect(-w / 2, -h / 2, w, h, 2);
+  c.fill();
+  c.stroke();
+}
+
+export interface Stacks {
+  barrel: Stack;
+  debris: Stack;
+  drone: Stack;
+  truckHull: Stack;
+  truckTurret: Stack;
+  /** Roadside wrecks, barriers and crates. */
+  scenery: Stack[];
+  pickups: Record<PickupKind, Stack>;
+}
+
+export function drawStacks(): Stacks {
+  const barrel = makeStack(28, 20, (c, i) => {
+    const band = i === 5 || i === 6 || i === 13 || i === 14;
+    if (i === 19) {
+      disc(c, 11, "#e8604c", "#8a2218");
+      disc(c, 6, "rgba(0,0,0,0.35)", "rgba(0,0,0,0)", 0.01);
+      c.fillStyle = "#ffd23a";
+      c.fillRect(6.5, -1.5, 3, 3);
+      return;
+    }
+    disc(c, 11, "#c23a2a", band ? "#3c0c0a" : "#a52e22");
+    // A hazard patch on one side is what makes the drum's rotation visible.
+    if (i >= 8 && i <= 11) {
+      c.strokeStyle = "#ffd23a";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(0, 0, 10.5, -0.6, 0.6);
+      c.stroke();
+    }
+  });
+
+  const debris = makeStack(12, 4, (c) => slab(c, 10, 6, "#c23a2a", "#5a1512"));
+
+  const HUBS = [[9, 9], [9, -9], [-9, 9], [-9, -9]];
+  const drone = makeStack(32, 9, (c, i) => {
+    if (i < 2) {
+      c.fillStyle = "#20252b";
+      c.fillRect(-8, -7.5, 16, 2.5);
+      c.fillRect(-8, 5, 16, 2.5);
+    } else if (i < 7) {
+      slab(c, 16, 14, "#4a5460", "#232a31");
+      if (i === 3 || i === 4) {
+        c.fillStyle = "#101418";
+        c.fillRect(6, -1.5, 9, 3);
+      }
+      if (i === 6) {
+        c.fillStyle = "#3ddcfb";
+        c.fillRect(-6, -1.5, 9, 3);
+      }
+    } else if (i === 7) {
+      c.strokeStyle = "#2a3038";
+      c.lineWidth = 2.5;
+      c.beginPath();
+      for (const [x, y] of HUBS) {
+        c.moveTo(0, 0);
+        c.lineTo(x, y);
+      }
+      c.stroke();
+    } else {
+      for (const [x, y] of HUBS) {
+        c.save();
+        c.translate(x, y);
+        disc(c, 6, "rgba(200,230,255,0.3)", "rgba(200,230,255,0.55)", 1);
+        c.restore();
+      }
+    }
+  });
+
+  const pickups: Record<PickupKind, Stack> = {
+    rapid: makeStack(24, 10, (c, i) => {
+      slab(c, 20, 13, i === 9 ? "#8f8c3a" : "#6b6a2c", i === 3 || i === 6 ? "#c9c05a" : "#3c3b16");
+      if (i === 9) {
+        c.fillStyle = "#f0c860";
+        for (const x of [-5.5, 0, 5.5]) {
+          c.beginPath();
+          c.arc(x, 0, 2.2, 0, Math.PI * 2);
+          c.fill();
+        }
+      }
+    }),
+    shield: makeStack(24, 14, (c, i) => {
+      const r = 3 + 7.5 * Math.sin((Math.PI * (i + 0.5)) / 14);
+      c.beginPath();
+      for (let k = 0; k < 6; k++) c.lineTo(Math.cos((k * Math.PI) / 3) * r, Math.sin((k * Math.PI) / 3) * r);
+      c.closePath();
+      c.fillStyle = i > 9 ? "#d8fbff" : "#5adcff";
+      c.fill();
+      c.lineWidth = 1.5;
+      c.strokeStyle = i % 2 ? "#1b7f9c" : "#8cecff";
+      c.stroke();
+    }),
+    bomb: makeStack(24, 14, (c, i) => {
+      if (i < 11) disc(c, 9 * Math.sin((Math.PI * (i + 0.5)) / 11), "#3a3f47", i >= 4 && i <= 6 ? "#d8402e" : "#15171a");
+      else disc(c, i === 13 ? 2.4 : 1.5, i === 13 ? "#ffd23a" : "#c8a060", i === 13 ? "#ff8a1e" : "#6a5026", 1);
+    }),
+    double: makeStack(24, 10, (c, i) => {
+      disc(c, 9, "#f2c94c", i % 2 ? "#8a6410" : "#e0aa26");
+      if (i === 9) disc(c, 5.5, "#f7d86a", "#8a6410", 1.5);
+    }),
+  };
+
+  // Vehicles face +x. The hull is longer than it is wide; wheels poke out of the bottom slices.
+  const truckHull = makeStack(72, 14, (c, i) => {
+    if (i < 3) {
+      c.fillStyle = "#15181a";
+      for (const x of [-22, -4, 16]) {
+        c.fillRect(x, -18, 12, 5);
+        c.fillRect(x, 13, 12, 5);
+      }
+      slab(c, 56, 24, "#2a2f2b", "#1a1d1b");
+    } else if (i < 11) {
+      slab(c, 60, 32, "#5c6652", i === 6 ? "#8a9478" : "#2f3629");
+      if (i === 5 || i === 6) {
+        c.fillStyle = "#ffe9a0";
+        c.fillRect(28, -12, 3, 5);
+        c.fillRect(28, 7, 3, 5);
+      }
+    } else {
+      slab(c, 48, 26, i === 13 ? "#6f7a62" : "#5c6652", "#3a4233");
+      if (i === 13) {
+        c.strokeStyle = "rgba(0,0,0,0.35)";
+        c.lineWidth = 1.5;
+        c.strokeRect(-20, -9, 14, 18);
+      }
+    }
+  });
+
+  const truckTurret = makeStack(60, 7, (c, i) => {
+    if (i >= 2 && i <= 4) {
+      c.fillStyle = "#1c211c";
+      c.fillRect(8, -3, 21, 6);
+      c.fillStyle = "#0c0e0c";
+      c.fillRect(25, -4, 4, 8);
+    }
+    disc(c, 12, i === 6 ? "#7c886e" : "#566049", "#2a3025");
+    if (i === 6) disc(c, 5, "#3a4233", "#1c211c", 1.5);
+  });
+
+  const car = (body: string, rim: string) =>
+    makeStack(64, 10, (c, i) => {
+      if (i < 2) {
+        c.fillStyle = "#101112";
+        for (const x of [-20, 10]) {
+          c.fillRect(x, -14, 10, 4);
+          c.fillRect(x, 10, 10, 4);
+        }
+      }
+      if (i < 6) slab(c, 50, 24, body, rim);
+      else slab(c, 24, 20, i === 9 ? body : "#1b2226", i === 9 ? rim : "#4a5a60");
+    });
+
+  const barrier = makeStack(44, 8, (c, i) => slab(c, 36, 11 - i * 0.8, "#9a9a92", i === 6 ? "#e8b923" : "#5a5a54"));
+
+  const crates = makeStack(34, 12, (c, i) => {
+    if (i < 8) slab(c, 22, 22, "#96743e", i % 4 === 3 ? "#c8a060" : "#5a4020");
+    else {
+      c.translate(-3, 2);
+      c.rotate(0.5);
+      slab(c, 13, 13, "#a8844a", "#5a4020");
+    }
+  });
+
+  const scenery = [car("#5a3a30", "#2a1a14"), car("#3c4a52", "#1c2428"), barrier, crates];
+
+  return { barrel, debris, drone, truckHull, truckTurret, scenery, pickups };
 }
