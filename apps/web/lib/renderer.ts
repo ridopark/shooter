@@ -1,5 +1,5 @@
 import { getAssets, type Assets } from "./assets";
-import { BANNER_TIME, DEATH_TIME, KINDS, MAX_VISIBLE_ALLIES, PICKUPS, gateStyle, type Simulation } from "./sim";
+import { BANNER_TIME, DEATH_TIME, KINDS, MAX_VISIBLE_ALLIES, PICKUPS, gateStyle, squadSlot, type Simulation } from "./sim";
 import { SQUASH } from "./stack";
 import type { Barrel, BloodSplat, Bullet, Drone, Enemy, Hole, Explosion, Floater, Gate, Particle, Pickup, Spit } from "./types";
 
@@ -367,26 +367,21 @@ export class Renderer {
   }
 
   private drawCompanions(assets: Assets) {
-    const { sim } = this;
+    const { ctx, sim } = this;
     const atlas = assets.soldier;
-    const visible = Math.min(sim.state.allies, MAX_VISIBLE_ALLIES);
-    const fit = SPRITE_HEIGHT / atlas.frameH;
-    for (let i = 0; i < visible; i++) {
-      let offset: number;
-      let sy: number;
-      if (i < 6) {
-        const side = i % 2 === 0 ? -1 : 1;
-        const ring = Math.floor(i / 2) + 1;
-        offset = side * 0.12 * ring;
-        sy = sim.playerScreenY + 6 + ring * 3;
-      } else {
-        const row = 1 + Math.floor((i - 6) / 7);
-        offset = (((i - 6) % 7) - 3) * 0.12 + (row % 2 ? 0.06 : 0);
-        sy = sim.playerScreenY + 12 + row * 16;
-      }
-      const lane = Math.max(-0.95, Math.min(0.95, sim.player.pos.x + offset));
-      const sx = sim.toScreenX(lane, sy);
-      atlas.draw(this.ctx, sim.t * atlas.fps + i * 3, sx, sy, sim.scaleAt(sy) * SOLDIER_SIZE * 0.85 * fit);
+    const size = SOLDIER_SIZE * 0.85 * (SPRITE_HEIGHT / atlas.frameH);
+    for (const i of sim.squadSlots()) {
+      const { dx, dy } = squadSlot(i);
+      const sy = sim.playerScreenY + dy;
+      const lane = Math.max(-0.95, Math.min(0.95, sim.player.pos.x + dx));
+      atlas.draw(ctx, sim.t * atlas.fps + i * 3, sim.toScreenX(lane, sy), sy, sim.scaleAt(sy) * size);
+    }
+    // Soldiers who went over the edge shrink away into the pit.
+    for (const f of sim.fallers) {
+      const left = 1 - f.t / 0.5;
+      ctx.globalAlpha = left;
+      atlas.draw(ctx, 0, f.pos.x, f.pos.y + (1 - left) * 14, sim.scaleAt(f.pos.y) * size * left);
+      ctx.globalAlpha = 1;
     }
   }
 

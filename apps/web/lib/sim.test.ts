@@ -256,7 +256,7 @@ describe("Simulation", () => {
   });
 
   describe("sinkholes", () => {
-    const hole = (x: number) => ({ pos: { x, y: 0 }, half: 0.25, len: 70, seed: 1 });
+    const hole = (x: number) => ({ pos: { x, y: 0 }, half: 0.25, len: 70, seed: 1, taken: [] as number[] });
 
     it("kills a player standing in one when it reaches them", () => {
       sim.player.pos.x = 0.3;
@@ -296,8 +296,31 @@ describe("Simulation", () => {
       expect(sim.state.score).toBe(0);
     });
 
+    it("takes the squad members standing over it, once each, and spares the leader", () => {
+      sim.state.allies = 6;
+      sim.player.pos.x = -0.1;
+      const pit = { pos: { x: 0.5, y: sim.playerScreenY }, half: 0.5, len: 120, seed: 1, taken: [] as number[] };
+      sim.holes.push(pit);
+      sim.update(TICK);
+      // Of the three soldiers on the right, the nearest is still on solid road at lane 0.02.
+      expect(sim.state.allies).toBe(4);
+      expect(pit.taken).toEqual([3, 5]);
+      expect(sim.state.hp).toBe(5);
+      run(sim, 0.2, 0.01);
+      expect(sim.state.allies).toBe(4);
+      expect(sim.squadSlots()).toEqual([0, 1, 2, 4]);
+    });
+
+    it("closes ranks once the hole has gone by", () => {
+      sim.state.allies = 4;
+      sim.holes.push({ pos: { x: 0.5, y: sim.groundY + 200 }, half: 0.5, len: 120, seed: 1, taken: [3, 5] });
+      expect(sim.squadSlots()).toEqual([0, 1, 2, 4]);
+      sim.update(TICK);
+      expect(sim.squadSlots()).toEqual([0, 1, 2, 3]);
+    });
+
     it("has zombies sidestep onto the open half as they approach", () => {
-      sim.holes.push({ pos: { x: 0.5, y: 400 }, half: 0.5, len: 120, seed: 1 });
+      sim.holes.push({ pos: { x: 0.5, y: 400 }, half: 0.5, len: 120, seed: 1, taken: [] });
       const walker = enemy("grunt", 0.3, 300);
       walker.vel.y = 60;
       sim.enemies.push(walker);

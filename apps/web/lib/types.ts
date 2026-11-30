@@ -77,6 +77,8 @@ export type Hole = {
   len: number;
   /** Fixes the shape of its ragged edge. */
   seed: number;
+  /** Squad positions that have already lost a soldier to this hole; they stay empty until it has passed. */
+  taken: number[];
 };
 
 export type Drone = {

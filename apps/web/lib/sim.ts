@@ -92,6 +92,17 @@ export const PICKUPS: Record<PickupKind, { label: string; color: string }> = {
 };
 const PICKUP_KINDS = Object.keys(PICKUPS) as PickupKind[];
 
+/** Where squad member `i` stands relative to the leader: lanes across, and pixels down the screen. */
+export function squadSlot(i: number): { dx: number; dy: number } {
+  if (i < 6) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const ring = Math.floor(i / 2) + 1;
+    return { dx: side * 0.12 * ring, dy: 6 + ring * 3 };
+  }
+  const row = 1 + Math.floor((i - 6) / 7);
+  return { dx: (((i - 6) % 7) - 3) * 0.12 + (row % 2 ? 0.06 : 0), dy: 12 + row * 16 };
+}
+
 function freshState(): GameState {
   return {
     wave: 1,
@@ -157,6 +168,8 @@ export class Simulation {
   drones: Drone[] = [];
   holes: Hole[] = [];
   holeAccum = 0;
+  /** Soldiers on their way down a hole: screen position and seconds since they went over. */
+  fallers: { pos: Vec2; t: number }[] = [];
   /** True once the player has gone down a hole, so the renderer can show the drop. */
   fell = false;
   /** Seconds of safety from holes after Second Wind pulls the player back out. */
@@ -237,6 +250,7 @@ export class Simulation {
     this.drones = [];
     this.holes = [];
     this.holeAccum = 0;
+    this.fallers = [];
     this.fell = false;
     this.graceT = 0;
     this.lineRows = 0;
@@ -471,6 +485,20 @@ export class Simulation {
     return x;
   }
 
+  /** The formation positions currently filled, skipping any left empty by a soldier who fell. */
+  squadSlots(): number[] {
+    const count = Math.min(this.state.allies, MAX_VISIBLE_ALLIES);
+    const slots: number[] = [];
+    for (let i = 0; slots.length < count; i++) {
+      if (!this.holes.some((h) => h.taken.includes(i))) slots.push(i);
+    }
+    return slots;
+  }
+
+  private squadLane(i: number): number {
+    return Math.max(-0.95, Math.min(0.95, this.player.pos.x + squadSlot(i).dx));
+  }
+
   private updateHoles(dt: number, dying: boolean) {
     // Wave 1 is hole-free, so a new player learns the basics first. A hole never opens close to a
     // gate pair, which would force a choice between the pit and the worse gate.
@@ -479,8 +507,10 @@ export class Simulation {
       this.holeAccum = 0;
       // Half the road, from the centre line to the kerb.
       const side = Math.random() < 0.5 ? -1 : 1;
-      this.holes.push({ pos: { x: side * 0.5, y: this.horizonY + 5 }, half: 0.5, len: 120, seed: Math.floor(Math.random() * 1000) });
+      this.holes.push({ pos: { x: side * 0.5, y: this.horizonY + 5 }, half: 0.5, len: 120, seed: Math.floor(Math.random() * 1000), taken: [] });
     }
+    for (const f of this.fallers) f.t += dt;
+    this.fallers = this.fallers.filter((f) => f.t < 0.5);
     for (const h of this.holes) h.pos.y += GROUND_SPEED * dt;
     this.holes = this.holes.filter((h) => h.pos.y < this.groundY + 120);
     this.graceT = Math.max(0, this.graceT - dt);
@@ -504,13 +534,35 @@ export class Simulation {
 
     if (dying || this.graceT > 0) return;
     // A small margin, so brushing the rim is survivable.
-    if (!this.holes.some((h) => this.inHole(h, this.player.pos.x, this.playerScreenY, 0.06))) return;
+    if (!this.holes.some((h) => this.inHole(h, this.player.pos.x, this.playerScreenY, 0.06))) {
+      this.dropSquad();
+      return;
+    }
     this.state.hp = 0;
     if (this.secondWind()) return;
     this.fell = true;
     this.addFloater(this.toScreenX(this.player.pos.x, this.playerScreenY), this.playerScreenY - 45, "FELL IN", "#ff6060", 22);
     playSound("fall");
     this.die();
+  }
+
+  // The leader can be safe while part of the squad is not: anyone standing over the pit goes down.
+  private dropSquad() {
+    let lost = 0;
+    for (const h of this.holes) {
+      for (const i of this.squadSlots()) {
+        const y = this.playerScreenY + squadSlot(i).dy;
+        if (!this.inHole(h, this.squadLane(i), y, 0.03)) continue;
+        h.taken.push(i);
+        this.state.allies -= 1;
+        this.fallers.push({ pos: { x: this.toScreenX(this.squadLane(i), y), y }, t: 0 });
+        lost += 1;
+      }
+    }
+    if (lost === 0) return;
+    const px = this.toScreenX(this.player.pos.x, this.playerScreenY);
+    this.addFloater(px, this.playerScreenY - 70, `-${lost} SQUAD`, "#ff6060", 22);
+    playSound("fall");
   }
 
   private driveTruck(e: Enemy, dt: number) {
@@ -768,13 +820,9 @@ export class Simulation {
         shoot(this.player.pos.x, this.playerScreenY - 30, 0.22 * k);
         shoot(this.player.pos.x, this.playerScreenY - 30, -0.22 * k);
       }
-      const visibleAllies = Math.min(this.state.allies, 6);
-      for (let i = 0; i < visibleAllies; i++) {
-        const side = i % 2 === 0 ? -1 : 1;
-        const ring = Math.floor(i / 2) + 1;
-        const offset = side * 0.12 * ring;
-        const allyLane = Math.max(-0.95, Math.min(0.95, this.player.pos.x + offset));
-        shoot(allyLane, this.playerScreenY - 20);
+      // Only the six soldiers nearest the leader have their own stream of fire.
+      for (const i of this.squadSlots()) {
+        if (i < 6) shoot(this.squadLane(i), this.playerScreenY - 20);
       }
       this.muzzleFlash = 0.05;
       const gunX = this.toScreenX(this.player.pos.x, this.playerScreenY);
