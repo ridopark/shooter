@@ -69,6 +69,12 @@ body {
   100% { transform: translateY(-120%) scale(0.3); opacity: 0; }
 }
 
+@keyframes pop {
+  0% { transform: scale(0.9); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.animate-pop { animation: pop 0.18s ease-out; }
 .animate-float { animation: float 12s linear infinite; }
 .animate-float-slow { animation: float-slow 3s ease-in-out infinite; }
 .animate-float-slow-reverse { animation: float-slow-reverse 3.5s ease-in-out infinite; }

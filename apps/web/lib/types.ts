@@ -20,6 +20,7 @@ export type Enemy = {
   vel: Vec2;
   radius: number;
   hp: number;
+  maxHp: number;
   kind: "grunt" | "runner" | "tank" | "boss";
   phase: number;
   hitFlash: number;
@@ -49,6 +50,14 @@ export type Explosion = {
   radius: number;
 };
 
+export type Floater = {
+  pos: Vec2;
+  t: number;
+  text: string;
+  color: string;
+  size: number;
+};
+
 export type Gate = {
   pairId: number;
   side: "left" | "right";
@@ -66,4 +75,8 @@ export type GameState = {
   allies: number;
   gameOver: boolean;
   durationMs: number;
+  started: boolean;
+  paused: boolean;
+  waveKills: number;
+  waveTarget: number;
 };

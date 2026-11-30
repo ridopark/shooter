@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { GameEngine } from "@/lib/engine";
 import { isMuted, setMuted, stopMusic } from "@/lib/audio";
 import { loadAssets } from "@/lib/assets";
@@ -8,6 +9,12 @@ import { fetchPlayer, submitRun, type Upgrades } from "@/lib/api";
 import { getPlayerId, getPlayerName } from "@/lib/player";
 import { Leaderboard } from "@/components/leaderboard";
 import type { GameState } from "@/lib/types";
+
+const BEST_KEY = "shooter.bestScore";
+const HUD_BUTTON = "pointer-events-auto w-8 h-8 flex items-center justify-center bg-black/55 border border-white/10 rounded text-white leading-none";
+const OVERLAY = "absolute inset-0 flex items-center justify-center p-4 safe-top safe-bottom";
+const PRIMARY_BUTTON = "w-full px-6 py-3 bg-red-600 hover:bg-red-500 active:bg-red-700 rounded font-bold tracking-wider";
+const SECONDARY_BUTTON = "flex-1 px-3 py-2 text-center text-sm bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded";
 
 export function GameCanvas() {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -18,11 +25,22 @@ export function GameCanvas() {
   const [muted, setMutedUI] = useState(false);
   const [ready, setReady] = useState(false);
   const [isFs, setIsFs] = useState(false);
+  const [best, setBest] = useState({ score: 0, isNew: false });
+  const [runsSubmitted, setRunsSubmitted] = useState(0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     setMutedUI(isMuted());
+    setBest({ score: Number(localStorage.getItem(BEST_KEY)) || 0, isNew: false });
+
+    const onState = (s: GameState) => {
+      if (s.gameOver && s.score > (Number(localStorage.getItem(BEST_KEY)) || 0)) {
+        localStorage.setItem(BEST_KEY, String(s.score));
+        setBest({ score: s.score, isNew: true });
+      }
+      setState(s);
+    };
 
     let cancelled = false;
     const playerId = getPlayerId();
@@ -34,7 +52,7 @@ export function GameCanvas() {
     ]).then(([, upgrades]) => {
       if (cancelled) return;
       setReady(true);
-      const engine = new GameEngine(canvas, setState, upgrades);
+      const engine = new GameEngine(canvas, onState, upgrades);
       engineRef.current = engine;
       engine.start();
     });
@@ -63,9 +81,11 @@ export function GameCanvas() {
       wavesBeaten: state.wave,
       coinsEarned: state.coins,
       durationMs: Math.round(state.durationMs),
-    }).catch(() => {
-      submittedRef.current = false;
-    });
+    })
+      .then(() => setRunsSubmitted((n) => n + 1))
+      .catch(() => {
+        submittedRef.current = false;
+      });
   }, [state?.gameOver, state?.score, state?.wave, state?.coins, state?.durationMs]);
 
   function toggleMute() {
@@ -84,10 +104,39 @@ export function GameCanvas() {
     }
   }, []);
 
-  function retry() {
+  const retry = useCallback(() => {
     submittedRef.current = false;
+    setBest((b) => ({ ...b, isNew: false }));
     engineRef.current?.reset();
-  }
+  }, []);
+
+  const started = state?.started ?? false;
+  const paused = state?.paused ?? false;
+  const gameOver = state?.gameOver ?? false;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const engine = engineRef.current;
+      if (!engine || e.repeat) return;
+      if (e.key === "p" || e.key === "P" || e.key === "Escape") {
+        engine.setPaused(!paused);
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (!started) engine.begin();
+        else if (gameOver) retry();
+        else if (paused) engine.setPaused(false);
+      }
+    };
+    const onHide = () => {
+      if (document.hidden) engineRef.current?.setPaused(true);
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, [started, paused, gameOver, retry]);
 
   return (
     <div ref={wrapRef} className="relative w-full h-[100dvh] max-w-[480px] mx-auto bg-gray-900 no-touch">
@@ -100,78 +149,133 @@ export function GameCanvas() {
           Loading assets...
         </div>
       )}
-      {state && (
-        <div className="absolute top-0 left-0 right-0 flex justify-between items-center gap-1 text-xs sm:text-sm font-bold px-2 pt-2 safe-top">
-          <span
-            title={`HP: ${state.hp} of ${state.maxHp}. Lose 1 each time a zombie reaches the bottom (3 for a boss). At 0 the run ends.`}
-            className="pointer-events-auto cursor-help text-red-400 whitespace-nowrap"
-          >
-            {"\u2764"} {state.hp}/{state.maxHp}
-          </span>
-          <span
-            title={`Shot multiplier: you fire ${1 + state.allies} bullet stream(s). Pass through a blue (+) gate to add allies. Red (-) gates or unshot negatives cost them.`}
-            className="pointer-events-auto cursor-help text-blue-300 whitespace-nowrap"
-          >
-            x{1 + state.allies}
-          </span>
-          <span
-            title={`Current wave. Advances after ${15 + (state.wave - 1) * 5} more kills. Enemy spawn rate and speed scale with wave.`}
-            className="pointer-events-auto cursor-help whitespace-nowrap"
-          >
-            W{state.wave}
-          </span>
-          <span
-            title="Score: +10 per zombie, +200 per boss."
-            className="pointer-events-auto cursor-help whitespace-nowrap"
-          >
-            {state.score}
-          </span>
-          <span
-            title="Coins earned this run: +1 per zombie, +50 per boss. Banked to your account at game over and spent on permanent upgrades."
-            className="pointer-events-auto cursor-help text-yellow-300 whitespace-nowrap"
-          >
-            {state.coins}c
-          </span>
-          <button
-            onClick={toggleMute}
-            title={muted ? "Unmute" : "Mute"}
-            className="px-2 py-1 bg-black/50 rounded text-white leading-none"
-            aria-label={muted ? "Unmute" : "Mute"}
-          >
-            {muted ? "\uD83D\uDD07" : "\uD83D\uDD0A"}
-          </button>
-          <button
-            onClick={toggleFullscreen}
-            title={isFs ? "Exit fullscreen" : "Enter fullscreen"}
-            className="px-2 py-1 bg-black/50 rounded text-white leading-none"
-            aria-label={isFs ? "Exit fullscreen" : "Fullscreen"}
-          >
-            {isFs ? "\u2922" : "\u26F6"}
-          </button>
+      {state && started && (
+        <div className="absolute top-0 left-0 right-0 px-2 pt-2 safe-top pointer-events-none select-none text-white">
+          <div className="flex items-center gap-2">
+            <div className="flex-1 min-w-0" aria-label={`HP ${state.hp} of ${state.maxHp}`}>
+              <div className="relative h-4 max-w-[9rem] bg-black/60 border border-white/15 rounded-sm overflow-hidden">
+                <div
+                  className={`h-full transition-[width] duration-200 ${state.hp / state.maxHp <= 0.34 ? "bg-red-500 animate-pulse" : "bg-emerald-500"}`}
+                  style={{ width: `${(state.hp / state.maxHp) * 100}%` }}
+                />
+                <span className="absolute inset-0 flex items-center justify-center text-[10px] font-bold leading-none">
+                  HP {state.hp}/{state.maxHp}
+                </span>
+              </div>
+            </div>
+            <div className="text-xl font-bold tabular-nums drop-shadow-[0_2px_2px_rgba(0,0,0,0.9)]" aria-label="Score">
+              {state.score}
+            </div>
+            <div className="flex-1 flex justify-end gap-1">
+              <button
+                onClick={() => engineRef.current?.setPaused(true)}
+                title="Pause (P)"
+                aria-label="Pause"
+                className={`${HUD_BUTTON} text-xs font-bold`}
+              >
+                II
+              </button>
+              <button
+                onClick={toggleMute}
+                title={muted ? "Unmute" : "Mute"}
+                className={HUD_BUTTON}
+                aria-label={muted ? "Unmute" : "Mute"}
+              >
+                {muted ? "\uD83D\uDD07" : "\uD83D\uDD0A"}
+              </button>
+              <button
+                onClick={toggleFullscreen}
+                title={isFs ? "Exit fullscreen" : "Enter fullscreen"}
+                className={HUD_BUTTON}
+                aria-label={isFs ? "Exit fullscreen" : "Fullscreen"}
+              >
+                {isFs ? "\u2922" : "\u26F6"}
+              </button>
+            </div>
+          </div>
+          <div className="mt-1.5 flex items-center gap-2 text-[11px] font-bold drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">
+            <span className="flex-1 text-blue-300 whitespace-nowrap">SQUAD {1 + state.allies}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="whitespace-nowrap">WAVE {state.wave}</span>
+              <div className="w-16 h-1.5 bg-black/60 border border-white/15 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-[width] duration-150"
+                  style={{ width: `${Math.min(100, (state.waveKills / state.waveTarget) * 100)}%` }}
+                />
+              </div>
+            </div>
+            <span className="flex-1 text-right text-yellow-300 whitespace-nowrap tabular-nums">{state.coins} COINS</span>
+          </div>
         </div>
       )}
-      {state?.gameOver && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/75 overflow-y-auto p-4 safe-top safe-bottom">
-          <div className="flex flex-col items-center gap-3 p-5 rounded-lg bg-gray-900 border border-red-600/40 text-white w-full max-w-xs">
-            <div className="text-2xl font-bold text-red-400">You Died</div>
+      {state && !started && (
+        <div className={`${OVERLAY} bg-black/60`}>
+          <div className="animate-pop flex flex-col items-center gap-4 p-5 rounded-lg bg-gray-900/95 border border-red-600/40 text-white w-full max-w-xs text-center">
+            <div className="text-2xl font-bold tracking-widest text-red-400">HOLD THE LINE</div>
+            <ul className="text-xs text-gray-300 space-y-1.5 text-left w-full">
+              <li><span className="text-white font-bold">Move:</span> drag, or A/D and arrow keys. Fire is automatic.</li>
+              <li><span className="text-blue-300 font-bold">Blue gates</span> add squad members. <span className="text-red-400 font-bold">Red gates</span> take them.</li>
+              <li>Shoot a gate to raise its number before you pass it.</li>
+              <li>Shoot barrels to blow up everything nearby.</li>
+            </ul>
+            {best.score > 0 && <div className="text-xs text-gray-400">Best: <span className="text-yellow-300 font-bold">{best.score}</span></div>}
+            <button onClick={() => engineRef.current?.begin()} className={PRIMARY_BUTTON} autoFocus>
+              START
+            </button>
+          </div>
+        </div>
+      )}
+      {paused && (
+        <div className={`${OVERLAY} bg-black/70`}>
+          <div className="animate-pop flex flex-col items-center gap-3 p-5 rounded-lg bg-gray-900 border border-gray-700 text-white w-full max-w-xs">
+            <div className="text-2xl font-bold tracking-widest">PAUSED</div>
+            <button onClick={() => engineRef.current?.setPaused(false)} className={PRIMARY_BUTTON}>
+              RESUME
+            </button>
+            <div className="flex gap-2 w-full">
+              <button onClick={toggleMute} className={SECONDARY_BUTTON}>
+                {muted ? "Sound: off" : "Sound: on"}
+              </button>
+              <Link href="/" className={SECONDARY_BUTTON}>
+                Quit
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
+      {state && gameOver && (
+        <div className={`${OVERLAY} bg-black/60 overflow-y-auto`}>
+          <div className="animate-pop flex flex-col items-center gap-3 p-5 rounded-lg bg-gray-900 border border-red-600/40 text-white w-full max-w-xs">
+            <div className="text-2xl font-bold tracking-widest text-red-400">YOU DIED</div>
+            {best.isNew && (
+              <div className="px-3 py-1 rounded-full bg-yellow-400 text-gray-950 text-xs font-bold tracking-wider animate-pulse">
+                NEW BEST
+              </div>
+            )}
+            <div className="text-4xl font-bold tabular-nums">{state.score}</div>
             <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm w-full">
-              <span className="text-gray-400">Score</span>
-              <span className="text-right">{state.score}</span>
+              <span className="text-gray-400">Best</span>
+              <span className="text-right">{best.score}</span>
               <span className="text-gray-400">Wave</span>
               <span className="text-right">{state.wave}</span>
-              <span className="text-gray-400">Coins</span>
-              <span className="text-right">{state.coins}</span>
+              <span className="text-gray-400">Coins earned</span>
+              <span className="text-right text-yellow-300">+{state.coins}</span>
               <span className="text-gray-400">Time</span>
               <span className="text-right">{(state.durationMs / 1000).toFixed(1)}s</span>
             </div>
-            <button
-              onClick={retry}
-              className="w-full px-6 py-3 bg-red-600 hover:bg-red-500 active:bg-red-700 rounded font-bold"
-            >
-              Retry
+            <button onClick={retry} className={PRIMARY_BUTTON}>
+              RETRY
             </button>
+            <div className="flex gap-2 w-full">
+              <Link href="/#progression" className={SECONDARY_BUTTON}>
+                Spend coins
+              </Link>
+              <Link href="/" className={SECONDARY_BUTTON}>
+                Home
+              </Link>
+            </div>
             <div className="w-full">
-              <Leaderboard limit={5} title="Top 5" />
+              <Leaderboard key={runsSubmitted} limit={5} title="Top 5" />
             </div>
           </div>
         </div>

@@ -1,8 +1,23 @@
-import { SpriteAtlas, loadExternalAtlas } from "./sprite";
+import { SpriteAtlas, loadExternalAtlas, tintAtlas } from "./sprite";
+import type { Enemy } from "./types";
 
 export interface Assets {
-  zombie: SpriteAtlas;
+  zombies: Record<Enemy["kind"], SpriteAtlas>;
+  zombieFlash: SpriteAtlas;
   soldier: SpriteAtlas;
+}
+
+function buildAssets(zombie: SpriteAtlas, soldier: SpriteAtlas): Assets {
+  return {
+    zombies: {
+      grunt: zombie,
+      runner: tintAtlas(zombie, "#e8d27a", 0.45),
+      tank: tintAtlas(zombie, "#3b2a6b", 0.55),
+      boss: tintAtlas(zombie, "#b01818", 0.4),
+    },
+    zombieFlash: tintAtlas(zombie, "#ffffff", 0.85),
+    soldier,
+  };
 }
 
 interface AssetState {
@@ -30,10 +45,7 @@ export function loadAssets(): Promise<Assets> {
 
   s.loading = (async () => {
     const manifest = await tryLoadManifest();
-    const assets: Assets = manifest ?? {
-      zombie: renderZombieAtlas(),
-      soldier: renderSoldierAtlas(),
-    };
+    const assets = manifest ?? buildAssets(renderZombieAtlas(), renderSoldierAtlas());
     s.assets = assets;
     return assets;
   })();
@@ -56,7 +68,7 @@ async function tryLoadManifest(): Promise<Assets | null> {
       loadExternalAtlas(m.zombie.url, m.zombie.frameW, m.zombie.frameH, m.zombie.frameCount, m.zombie.fps ?? 10, m.zombie.anchorY ?? 0.75),
       loadExternalAtlas(m.soldier.url, m.soldier.frameW, m.soldier.frameH, m.soldier.frameCount, m.soldier.fps ?? 10, m.soldier.anchorY ?? 0.75),
     ]);
-    return { zombie, soldier };
+    return buildAssets(zombie, soldier);
   } catch {
     return null;
   }

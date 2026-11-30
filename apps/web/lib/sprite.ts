@@ -20,6 +20,19 @@ export class SpriteAtlas {
   }
 }
 
+export function tintAtlas(atlas: SpriteAtlas, color: string, alpha: number): SpriteAtlas {
+  const c = document.createElement("canvas");
+  c.width = atlas.frameW * atlas.frameCount;
+  c.height = atlas.frameH;
+  const ctx = c.getContext("2d")!;
+  ctx.drawImage(atlas.image, 0, 0);
+  ctx.globalCompositeOperation = "source-atop";
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, c.width, c.height);
+  return new SpriteAtlas(c, atlas.frameW, atlas.frameH, atlas.frameCount, atlas.fps, atlas.anchorY);
+}
+
 export async function loadExternalAtlas(
   url: string,
   frameW: number,

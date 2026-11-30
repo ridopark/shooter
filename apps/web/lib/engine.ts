@@ -1,12 +1,42 @@
-import type { Barrel, BloodSplat, Bullet, DeathFX, Enemy, Explosion, Gate, GameState, Player } from "./types";
+import type { Barrel, BloodSplat, Bullet, DeathFX, Enemy, Explosion, Floater, Gate, GameState, Player } from "./types";
 import { BULLET_SPEED, ENEMY_SPEED, PLAYER_RADIUS } from "./constants";
-import { initAudio, playSound, startMusic } from "./audio";
+import { initAudio, playSound, resumeAudio, startMusic, stopMusic, suspendAudio } from "./audio";
 import { getAssets } from "./assets";
 import type { Upgrades } from "./api";
 
 type Listener = (s: GameState) => void;
 
 const DEFAULT_UPGRADES: Upgrades = { damage: 0, fireRate: 0, maxHp: 0, startAllies: 0 };
+
+const KINDS = {
+  grunt: { score: 10, coins: 1, kills: 1, dmg: 1, radius: 14, speed: 1, size: 1.8, stretch: 1 },
+  runner: { score: 15, coins: 1, kills: 1, dmg: 1, radius: 12, speed: 1.7, size: 1.5, stretch: 0.8 },
+  tank: { score: 40, coins: 3, kills: 2, dmg: 2, radius: 24, speed: 0.6, size: 2.5, stretch: 1.25 },
+  boss: { score: 200, coins: 50, kills: 5, dmg: 3, radius: 38, speed: 0.18, size: 3.0, stretch: 1 },
+} as const;
+
+// Screen-space speed of everything that sits on the road (gates, barrels, blood, props).
+const GROUND_SPEED = ENEMY_SPEED * 0.45;
+const DEATH_TIME = 1.1;
+const BANNER_TIME = 1.8;
+const MAX_VISIBLE_ALLIES = 20;
+
+function freshState(): GameState {
+  return {
+    wave: 1,
+    score: 0,
+    coins: 0,
+    hp: 5,
+    maxHp: 5,
+    allies: 0,
+    gameOver: false,
+    durationMs: 0,
+    started: false,
+    paused: false,
+    waveKills: 0,
+    waveTarget: 15,
+  };
+}
 
 export class GameEngine {
   private canvas: HTMLCanvasElement;
@@ -40,19 +70,24 @@ export class GameEngine {
   private bossAccum = 0;
   private barrelAccum = 0;
   private shakeT = 0;
-  private waveKills = 0;
   private spawnCount = 0;
+  private floaters: Floater[] = [];
+  private banner: { text: string; color: string; t: number } | null = null;
+  private hurtFlash = 0;
+  private gateFlash = { t: 0, color: "80,160,255" };
+  private hitStop = 0;
+  private dyingT = 0;
+  private groundOffset = 0;
+  private keys = { left: false, right: false };
 
-  private state: GameState = { wave: 1, score: 0, coins: 0, hp: 5, maxHp: 5, allies: 0, gameOver: false, durationMs: 0 };
+  private state: GameState = freshState();
   private listener: Listener;
-  private runStartMs = 0;
 
   private lastFrame = 0;
   private fireAccum = 0;
   private enemyAccum = 0;
   private rafId = 0;
   private running = false;
-  private scrollY = 0;
   private muzzleFlash = 0;
 
   private pointer = { active: false, x: 0 };
@@ -81,9 +116,27 @@ export class GameEngine {
     this.player.pos.x = 0;
     this.player.pos.y = this.playerScreenY;
     this.attach();
-    this.runStartMs = performance.now();
-    this.lastFrame = this.runStartMs;
+    this.lastFrame = performance.now();
     this.loop(this.lastFrame);
+    this.listener({ ...this.state });
+  }
+
+  begin() {
+    initAudio();
+    startMusic();
+    this.state.started = true;
+    this.banner = { text: "WAVE 1", color: "#ffe08a", t: 0 };
+    this.listener({ ...this.state });
+  }
+
+  setPaused(paused: boolean) {
+    if (!this.state.started || this.state.gameOver || this.state.paused === paused) return;
+    this.state.paused = paused;
+    this.pointer.active = false;
+    this.keys.left = this.keys.right = false;
+    if (paused) suspendAudio();
+    else resumeAudio();
+    this.listener({ ...this.state });
   }
 
   reset() {
@@ -100,15 +153,18 @@ export class GameEngine {
     this.bossAccum = 0;
     this.barrelAccum = 0;
     this.shakeT = 0;
-    this.waveKills = 0;
     this.spawnCount = 0;
     this.muzzleFlash = 0;
-    this.state = { wave: 1, score: 0, coins: 0, hp: 5, maxHp: 5, allies: 0, gameOver: false, durationMs: 0 };
+    this.floaters = [];
+    this.hurtFlash = 0;
+    this.gateFlash.t = 0;
+    this.hitStop = 0;
+    this.dyingT = 0;
+    this.state = freshState();
     this.applyUpgrades();
     this.player.pos.x = 0;
     this.player.pos.y = this.playerScreenY;
-    this.runStartMs = performance.now();
-    this.listener({ ...this.state });
+    this.begin();
   }
 
   stop() {
@@ -135,14 +191,19 @@ export class GameEngine {
 
     const pd = (e: PointerEvent) => {
       this.canvas.setPointerCapture(e.pointerId);
-      initAudio();
-      startMusic();
       onDown(this.canvasX(e.clientX));
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const down = e.type === "keydown";
+      if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") this.keys.left = down;
+      if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") this.keys.right = down;
     };
     const pm = (e: PointerEvent) => onMove(this.canvasX(e.clientX));
     const pu = () => onUp();
 
     window.addEventListener("resize", onResize);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKey);
     this.canvas.addEventListener("pointerdown", pd);
     this.canvas.addEventListener("pointermove", pm);
     this.canvas.addEventListener("pointerup", pu);
@@ -150,6 +211,8 @@ export class GameEngine {
 
     this.detach = () => {
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
       this.canvas.removeEventListener("pointerdown", pd);
       this.canvas.removeEventListener("pointermove", pm);
       this.canvas.removeEventListener("pointerup", pu);
@@ -222,8 +285,8 @@ export class GameEngine {
     const sc = this.scaleAt(ba.pos.y);
     const aoeScreen = 110 * sc;
     this.explosions.push({ pos: { x: bx, y: ba.pos.y }, t: 0, radius: aoeScreen });
-    this.shakeT = 0.25;
-    playSound("boss");
+    this.shakeT = Math.max(this.shakeT, 0.25);
+    playSound("explosion");
 
     for (const e of this.enemies) {
       const ex = this.toScreenX(e.pos.x, e.pos.y);
@@ -255,15 +318,37 @@ export class GameEngine {
         this.state.allies = remaining;
       } else {
         this.state.allies = 0;
-        this.state.hp = Math.max(0, this.state.hp + remaining);
-        if (this.state.hp <= 0) {
-          this.state.gameOver = true;
-          playSound("gameOver");
-        } else {
-          playSound("damage");
-        }
+        this.hurt(-remaining);
       }
     }
+    const px = this.toScreenX(this.player.pos.x, this.playerScreenY);
+    const color = value >= 0 ? "80,160,255" : "255,70,70";
+    this.gateFlash = { t: 0.35, color };
+    this.addFloater(px, this.playerScreenY - 70, (value >= 0 ? "+" : "") + value, `rgb(${color})`, 30);
+    playSound(value >= 0 ? "gate" : "gateBad");
+  }
+
+  private hurt(dmg: number) {
+    if (this.dyingT > 0) return;
+    this.state.hp = Math.max(0, this.state.hp - dmg);
+    this.hurtFlash = 0.45;
+    this.shakeT = Math.max(this.shakeT, 0.3);
+    const px = this.toScreenX(this.player.pos.x, this.playerScreenY);
+    this.addFloater(px, this.playerScreenY - 45, `-${dmg} HP`, "#ff6060", 20);
+    navigator.vibrate?.(60);
+    if (this.state.hp <= 0) {
+      this.dyingT = DEATH_TIME;
+      this.shakeT = 0.5;
+      stopMusic();
+      playSound("gameOver");
+    } else {
+      playSound("damage");
+    }
+  }
+
+  private addFloater(x: number, y: number, text: string, color: string, size: number) {
+    if (this.floaters.length >= 40) this.floaters.shift();
+    this.floaters.push({ pos: { x, y }, t: 0, text, color, size });
   }
 
   private loop = (now: number) => {
@@ -275,25 +360,50 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
   };
 
-  private update(dt: number) {
-    if (this.state.gameOver) {
-      this.listener({ ...this.state });
+  private update(rawDt: number) {
+    if (!this.state.started || this.state.paused || this.state.gameOver) return;
+
+    for (const f of this.floaters) {
+      f.t += rawDt;
+      f.pos.y -= 45 * rawDt;
+    }
+    this.floaters = this.floaters.filter((f) => f.t < 0.9);
+    if (this.banner && (this.banner.t += rawDt) > BANNER_TIME) this.banner = null;
+    this.hurtFlash = Math.max(0, this.hurtFlash - rawDt);
+    this.gateFlash.t = Math.max(0, this.gateFlash.t - rawDt);
+    this.shakeT = Math.max(0, this.shakeT - rawDt);
+
+    if (this.hitStop > 0) {
+      this.hitStop -= rawDt;
       return;
     }
-    this.state.durationMs = performance.now() - this.runStartMs;
 
-    if (this.pointer.active) {
-      const target = this.pointer.x;
-      const k = 10;
-      this.player.pos.x += (target - this.player.pos.x) * Math.min(1, k * dt);
-      this.player.pos.x = this.clampLane(this.player.pos.x);
+    let dt = rawDt;
+    const dying = this.dyingT > 0;
+    if (dying) {
+      this.dyingT -= rawDt;
+      if (this.dyingT <= 0) {
+        this.state.gameOver = true;
+        this.listener({ ...this.state });
+        return;
+      }
+      dt = rawDt * 0.25;
+    } else {
+      this.state.durationMs += rawDt * 1000;
+      if (this.pointer.active) {
+        const target = this.pointer.x;
+        const k = 10;
+        this.player.pos.x += (target - this.player.pos.x) * Math.min(1, k * dt);
+      }
+      const keyDir = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
+      this.player.pos.x = this.clampLane(this.player.pos.x + keyDir * 1.8 * dt);
     }
 
     this.t += dt;
-    this.scrollY = (this.scrollY + 120 * dt) % 80;
+    this.groundOffset += GROUND_SPEED * dt;
     this.muzzleFlash = Math.max(0, this.muzzleFlash - dt);
 
-    this.fireAccum += dt;
+    if (!dying) this.fireAccum += dt;
     const effectiveFireRate = this.player.fireRate + this.state.allies * 0.5;
     const fireInterval = 1 / effectiveFireRate;
     while (this.fireAccum >= fireInterval) {
@@ -330,8 +440,7 @@ export class GameEngine {
       this.spawnGatePair();
     }
 
-    const gateSpeed = ENEMY_SPEED * 0.45;
-    for (const g of this.gates) g.y += gateSpeed * dt;
+    for (const g of this.gates) g.y += GROUND_SPEED * dt;
 
     for (const b of this.bullets) {
       for (const g of this.gates) {
@@ -356,7 +465,6 @@ export class GameEngine {
       for (const other of this.gates) {
         if (other.pairId === g.pairId) other.passed = true;
       }
-      playSound("gate");
     }
     this.gates = this.gates.filter((g) => g.y < this.groundY + 40);
 
@@ -376,18 +484,23 @@ export class GameEngine {
             vel: { x: 0, y: ENEMY_SPEED * waveSpeedMul },
             radius: 24,
             hp: 1,
+            maxHp: 1,
             kind: "grunt",
             phase: Math.random() * Math.PI * 2,
             hitFlash: 0,
           });
         }
       } else {
+        const roll = Math.random();
+        const kind = this.state.wave >= 3 && roll < 0.12 ? "tank" : this.state.wave >= 2 && roll < 0.35 ? "runner" : "grunt";
+        const hp = kind === "tank" ? 4 + this.state.wave : 1;
         this.enemies.push({
           pos: { x: (Math.random() - 0.5) * 1.6, y: this.horizonY + 5 },
-          vel: { x: 0, y: ENEMY_SPEED * waveSpeedMul },
-          radius: 14,
-          hp: 1,
-          kind: "grunt",
+          vel: { x: 0, y: ENEMY_SPEED * waveSpeedMul * KINDS[kind].speed },
+          radius: KINDS[kind].radius,
+          hp,
+          maxHp: hp,
+          kind,
           phase: Math.random() * Math.PI * 2,
           hitFlash: 0,
         });
@@ -403,9 +516,8 @@ export class GameEngine {
         hitFlash: 0,
       });
     }
-    const barrelSpeed = ENEMY_SPEED * 0.45;
     for (const ba of this.barrels) {
-      ba.pos.y += barrelSpeed * dt;
+      ba.pos.y += GROUND_SPEED * dt;
       ba.hitFlash = Math.max(0, ba.hitFlash - dt);
     }
 
@@ -435,26 +547,30 @@ export class GameEngine {
     for (const ex of this.explosions) ex.t += dt;
     this.explosions = this.explosions.filter((ex) => ex.t < 0.45);
 
-    this.shakeT = Math.max(0, this.shakeT - dt);
-
     this.bossAccum += dt;
     if (this.bossAccum > 30 && !this.enemies.some((e) => e.kind === "boss")) {
       this.bossAccum = 0;
       const bossHp = 50 + this.state.wave * 10;
       this.enemies.push({
         pos: { x: (Math.random() - 0.5) * 0.4, y: this.horizonY + 5 },
-        vel: { x: 0, y: ENEMY_SPEED * 0.18 },
-        radius: 38,
+        vel: { x: 0, y: ENEMY_SPEED * KINDS.boss.speed },
+        radius: KINDS.boss.radius,
         hp: bossHp,
+        maxHp: bossHp,
         kind: "boss",
         phase: Math.random() * Math.PI * 2,
         hitFlash: 0,
       });
+      this.banner = { text: "BOSS INCOMING", color: "#ff5050", t: 0 };
       playSound("boss");
     }
 
     for (const e of this.enemies) {
       e.pos.y += e.vel.y * dt;
+      if (e.kind === "runner") {
+        const sway = Math.cos(this.t * 3 + e.phase) * 0.6 * dt;
+        e.pos.x = Math.max(-0.85, Math.min(0.85, e.pos.x + sway));
+      }
       e.hitFlash = Math.max(0, e.hitFlash - dt);
     }
 
@@ -482,30 +598,34 @@ export class GameEngine {
         const ex = this.toScreenX(e.pos.x, e.pos.y);
         const sc = this.scaleAt(e.pos.y);
         const isBoss = e.kind === "boss";
-        this.state.score += isBoss ? 200 : 10;
-        this.state.coins += isBoss ? 50 : 1;
+        const kind = KINDS[e.kind];
+        this.state.score += kind.score;
+        this.state.coins += kind.coins;
         const deathRadius = e.radius * sc * (isBoss ? 1.8 : 1);
         this.deaths.push({ pos: { x: ex, y: e.pos.y }, t: 0, radius: deathRadius });
         this.spawnBlood(ex, e.pos.y, isBoss ? 36 : 14, sc * (isBoss ? 1.6 : 1));
-        this.waveKills += isBoss ? 5 : 1;
-        const target = 15 + (this.state.wave - 1) * 5;
-        if (this.waveKills >= target) {
-          this.waveKills = 0;
-          this.state.wave += 1;
-          this.enemyAccum = -1.2;
-          playSound("gate");
+        this.addFloater(ex, e.pos.y - e.radius * sc, `+${kind.score}`, isBoss ? "#ffd24a" : "#fff3c4", isBoss ? 34 : 11 + kind.score * 0.15);
+        if (isBoss) {
+          this.hitStop = 0.12;
+          this.shakeT = 0.5;
+          this.explosions.push({ pos: { x: ex, y: e.pos.y }, t: 0, radius: 160 * sc });
+          playSound("bossKill");
+        } else {
+          playSound("kill");
         }
-        playSound("kill");
+        this.state.waveKills += kind.kills;
+        if (this.state.waveKills >= this.state.waveTarget) {
+          this.state.waveKills = 0;
+          this.state.wave += 1;
+          this.state.waveTarget = 15 + (this.state.wave - 1) * 5;
+          this.enemyAccum = -1.2;
+          this.banner = { text: `WAVE ${this.state.wave}`, color: "#ffe08a", t: 0 };
+          playSound("wave");
+        }
         continue;
       }
       if (e.pos.y > this.groundY) {
-        const dmg = e.kind === "boss" ? 3 : 1;
-        this.state.hp = Math.max(0, this.state.hp - dmg);
-        playSound("damage");
-        if (this.state.hp <= 0) {
-          this.state.gameOver = true;
-          playSound("gameOver");
-        }
+        this.hurt(KINDS[e.kind].dmg);
         continue;
       }
       survived.push(e);
@@ -514,8 +634,11 @@ export class GameEngine {
 
     for (const d of this.deaths) d.t += dt;
     this.deaths = this.deaths.filter((d) => d.t < 0.4);
-    for (const s of this.bloods) s.t += dt;
-    this.bloods = this.bloods.filter((s) => s.t < 6);
+    for (const s of this.bloods) {
+      s.t += dt;
+      s.pos.y += GROUND_SPEED * dt;
+    }
+    this.bloods = this.bloods.filter((s) => s.t < 6 && s.pos.y < this.groundY + 20);
 
     this.listener({ ...this.state });
   }
@@ -546,6 +669,7 @@ export class GameEngine {
       else this.drawZombieFallback(e);
     }
     for (const b of this.bullets) this.drawBullet(b);
+    this.drawFog();
 
     if (assets) {
       this.drawCompanions(assets);
@@ -555,9 +679,84 @@ export class GameEngine {
     }
 
     for (const ex of this.explosions) this.drawExplosion(ex);
+    for (const f of this.floaters) this.drawFloater(f);
 
     this.drawVignette();
     if (shakeActive) this.ctx.restore();
+    this.drawOverlays();
+  }
+
+  private drawFloater(f: Floater) {
+    const { ctx } = this;
+    const life = f.t / 0.9;
+    const pop = 1 + Math.max(0, 1 - f.t / 0.12) * 0.5;
+    ctx.save();
+    ctx.globalAlpha = 1 - life * life;
+    ctx.font = `bold ${Math.round(f.size * pop)}px monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(0,0,0,0.7)";
+    ctx.fillText(f.text, f.pos.x + 1.5, f.pos.y + 1.5);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, f.pos.x, f.pos.y);
+    ctx.restore();
+  }
+
+  private drawFog() {
+    const { ctx, w } = this;
+    const depth = (this.groundY - this.horizonY) * 0.3;
+    const g = ctx.createLinearGradient(0, this.horizonY, 0, this.horizonY + depth);
+    g.addColorStop(0, "rgba(38,30,26,0.85)");
+    g.addColorStop(1, "rgba(38,30,26,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, this.horizonY - 2, w, depth + 2);
+  }
+
+  private drawOverlays() {
+    const { ctx, w, h } = this;
+
+    if (this.gateFlash.t > 0) {
+      ctx.fillStyle = `rgba(${this.gateFlash.color},${(this.gateFlash.t / 0.35) * 0.22})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    if (this.hurtFlash > 0) {
+      const a = (this.hurtFlash / 0.45) * 0.6;
+      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.2, w / 2, h / 2, Math.max(w, h) * 0.7);
+      g.addColorStop(0, `rgba(200,0,0,${a * 0.15})`);
+      g.addColorStop(1, `rgba(200,0,0,${a})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    if (this.banner) {
+      const b = this.banner;
+      const a = Math.min(1, b.t / 0.15) * Math.min(1, (BANNER_TIME - b.t) / 0.4);
+      const scale = 1 + (1 - Math.min(1, b.t / 0.15)) * 0.5;
+      const y = h * 0.3;
+      ctx.save();
+      ctx.globalAlpha = a;
+      const band = ctx.createLinearGradient(0, 0, w, 0);
+      band.addColorStop(0, "rgba(0,0,0,0)");
+      band.addColorStop(0.5, "rgba(0,0,0,0.65)");
+      band.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = band;
+      ctx.fillRect(0, y - 30, w, 60);
+      ctx.font = `bold ${Math.round(Math.min(34, w * 0.085) * scale)}px monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "rgba(0,0,0,0.8)";
+      ctx.fillText(b.text, w / 2 + 2, y + 2);
+      ctx.fillStyle = b.color;
+      ctx.fillText(b.text, w / 2, y);
+      ctx.restore();
+    }
+
+    if (this.dyingT > 0 || this.state.gameOver) {
+      const a = this.state.gameOver ? 1 : 1 - this.dyingT / DEATH_TIME;
+      ctx.fillStyle = `rgba(20,0,0,${a * 0.6})`;
+      ctx.fillRect(0, 0, w, h);
+    }
   }
 
   private drawBarrel(ba: Barrel) {
@@ -621,13 +820,22 @@ export class GameEngine {
 
   private drawCompanions(assets: NonNullable<ReturnType<typeof getAssets>>) {
     const atlas = assets.soldier;
-    const visible = Math.min(this.state.allies, 6);
+    const visible = Math.min(this.state.allies, MAX_VISIBLE_ALLIES);
     const frame = this.t * 0.5 * atlas.fps;
     for (let i = 0; i < visible; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const ring = Math.floor(i / 2) + 1;
-      const lane = Math.max(-0.95, Math.min(0.95, this.player.pos.x + side * 0.12 * ring));
-      const sy = this.playerScreenY + 6 + ring * 3;
+      let offset: number;
+      let sy: number;
+      if (i < 6) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const ring = Math.floor(i / 2) + 1;
+        offset = side * 0.12 * ring;
+        sy = this.playerScreenY + 6 + ring * 3;
+      } else {
+        const row = 1 + Math.floor((i - 6) / 7);
+        offset = (((i - 6) % 7) - 3) * 0.12 + (row % 2 ? 0.06 : 0);
+        sy = this.playerScreenY + 12 + row * 16;
+      }
+      const lane = Math.max(-0.95, Math.min(0.95, this.player.pos.x + offset));
       const sx = this.toScreenX(lane, sy);
       const sc = this.scaleAt(sy) * 0.78;
       atlas.draw(this.ctx, frame + i, sx, sy, sc);
@@ -703,36 +911,38 @@ export class GameEngine {
   }
 
   private drawZombieSprite(e: Enemy, assets: NonNullable<ReturnType<typeof getAssets>>) {
-    const atlas = assets.zombie;
+    const kind = KINDS[e.kind];
+    const atlas = e.hitFlash > 0 ? assets.zombieFlash : assets.zombies[e.kind];
     const sx = this.toScreenX(e.pos.x, e.pos.y);
     const baseSc = this.scaleAt(e.pos.y);
-    const sizeMul = e.kind === "boss" ? 3.0 : 1.8;
-    const sc = baseSc * sizeMul;
-    const frame = this.t * atlas.fps + (e.phase / (Math.PI * 2)) * atlas.frameCount;
+    const sc = baseSc * kind.size;
+    const speed = e.kind === "runner" ? 2 : 1;
+    const frame = this.t * atlas.fps * speed + (e.phase / (Math.PI * 2)) * atlas.frameCount;
     const { ctx } = this;
 
-    if (e.hitFlash > 0) {
-      ctx.save();
-      ctx.filter = "brightness(4) saturate(0)";
-      atlas.draw(ctx, frame, sx, e.pos.y, sc);
-      ctx.restore();
-    } else if (e.kind === "boss") {
-      ctx.save();
-      ctx.filter = "saturate(1.3) contrast(1.1) hue-rotate(-10deg)";
-      atlas.draw(ctx, frame, sx, e.pos.y, sc);
-      ctx.restore();
-    } else {
-      atlas.draw(ctx, frame, sx, e.pos.y, sc);
-    }
+    ctx.save();
+    ctx.translate(sx, e.pos.y);
+    ctx.scale(kind.stretch, 1);
+    atlas.draw(ctx, frame, 0, 0, sc);
+    ctx.restore();
 
+    const bodyHeight = atlas.frameH * atlas.anchorY * sc;
     if (e.kind === "boss") {
-      this.drawBossHp(sx, e.pos.y, baseSc, e.hp, atlas.frameH * atlas.anchorY * sc);
+      this.drawBossHp(sx, e.pos.y, baseSc, e.hp, bodyHeight);
+    } else if (e.hp < e.maxHp) {
+      const bw = 34 * baseSc;
+      const bh = Math.max(2, 4 * baseSc);
+      const by = e.pos.y - bodyHeight - bh * 2;
+      ctx.fillStyle = "rgba(0,0,0,0.7)";
+      ctx.fillRect(sx - bw / 2 - 1, by - 1, bw + 2, bh + 2);
+      ctx.fillStyle = "#c084fc";
+      ctx.fillRect(sx - bw / 2, by, bw * (e.hp / e.maxHp), bh);
     }
   }
 
   private drawBossHp(sx: number, sy: number, baseSc: number, hp: number, bodyHeight: number) {
     const { ctx } = this;
-    const labelY = sy - bodyHeight - 18;
+    const labelY = Math.max(this.horizonY + 24, sy - bodyHeight - 18);
     const fontPx = Math.max(22, Math.round(44 * baseSc));
     const label = String(Math.max(0, hp));
 
@@ -790,7 +1000,10 @@ export class GameEngine {
     const sy = this.playerScreenY + bob + recoil;
     const sx = this.toScreenX(this.player.pos.x, sy);
     const sc = this.scaleAt(sy);
+    const flicker = this.hurtFlash > 0 && Math.floor(this.hurtFlash * 16) % 2 === 0;
+    this.ctx.globalAlpha = flicker ? 0.3 : 1;
     atlas.draw(this.ctx, frame, sx, sy, sc);
+    this.ctx.globalAlpha = 1;
 
     if (this.muzzleFlash > 0) {
       const { ctx } = this;
@@ -823,13 +1036,20 @@ export class GameEngine {
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, this.horizonY + 20);
 
-    ctx.fillStyle = "#120f0c";
-    for (let i = 0; i < 14; i++) {
-      const bx = (i * 41) % w;
-      const bw = 20 + ((i * 13) % 40);
-      const bh = 10 + ((i * 17) % 30);
-      ctx.fillRect(bx, this.horizonY - bh, bw, bh);
-    }
+    const moonX = w * 0.76 - this.player.pos.x * 3;
+    const moonY = this.horizonY * 0.5;
+    const glow = ctx.createRadialGradient(moonX, moonY, 0, moonX, moonY, w * 0.45);
+    glow.addColorStop(0, "rgba(255,170,110,0.22)");
+    glow.addColorStop(1, "rgba(255,170,110,0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, this.horizonY + 20);
+    ctx.fillStyle = "#e8c9a0";
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, Math.max(5, this.horizonY * 0.14), 0, Math.PI * 2);
+    ctx.fill();
+
+    this.drawSkyline(0.55, "#0d0a08", 6, 7);
+    this.drawSkyline(1, "#15110d", 16, 11);
 
     const groundGrad = ctx.createLinearGradient(0, this.horizonY, 0, h);
     groundGrad.addColorStop(0, "#1a1510");
@@ -872,9 +1092,11 @@ export class GameEngine {
     ctx.lineTo(nearR, this.groundY);
     ctx.stroke();
 
+    const span = this.groundY - this.horizonY;
     const dashCount = 18;
+    const dashLen = span / dashCount;
     for (let i = 0; i < dashCount; i++) {
-      const k = (i + this.scrollY / 80) / dashCount;
+      const k = (i + (this.groundOffset % dashLen) / dashLen) / dashCount;
       if (k < 0 || k > 1) continue;
       const y1 = this.horizonY + k * (this.groundY - this.horizonY);
       const y2 = this.horizonY + Math.min(1, k + 0.035) * (this.groundY - this.horizonY);
@@ -892,13 +1114,58 @@ export class GameEngine {
 
     ctx.fillStyle = "rgba(0,0,0,0.35)";
     for (let i = 0; i < 20; i++) {
-      const ry = this.horizonY + ((i * 137 + this.scrollY * 2) % (this.groundY - this.horizonY));
+      const ry = this.horizonY + ((i * 137 + this.groundOffset) % span);
       const rLane = ((i * 53) % 100) / 50 - 1;
       const rx = this.toScreenX(rLane * 0.85, ry);
       const sc = this.scaleAt(ry);
       ctx.beginPath();
       ctx.ellipse(rx, ry, 16 * sc, 5 * sc, 0, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    const postCount = 5;
+    for (let i = 0; i < postCount; i++) {
+      const y = this.horizonY + (((i * span) / postCount + this.groundOffset) % span);
+      const sc = this.scaleAt(y);
+      const top = y - 90 * sc;
+      for (const side of [-1, 1]) {
+        const x = this.toScreenX(side * 1.14, y);
+        const lampX = x - side * 12 * sc;
+        ctx.fillStyle = "#26211c";
+        ctx.fillRect(x - 1.5 * sc, top, 3 * sc, 90 * sc);
+        ctx.fillRect(Math.min(x, lampX), top, 12 * sc, 2 * sc);
+        // Every third lamp is dead, so the row does not read as a repeating pattern.
+        if ((i + (side > 0 ? 1 : 0)) % 3 === 0) continue;
+        const lamp = ctx.createRadialGradient(lampX, top, 0, lampX, top, 34 * sc);
+        lamp.addColorStop(0, "rgba(255,200,120,0.55)");
+        lamp.addColorStop(1, "rgba(255,200,120,0)");
+        ctx.fillStyle = lamp;
+        ctx.fillRect(lampX - 34 * sc, top - 34 * sc, 68 * sc, 68 * sc);
+        const pool = ctx.createRadialGradient(lampX, y, 0, lampX, y, 40 * sc);
+        pool.addColorStop(0, "rgba(255,200,120,0.12)");
+        pool.addColorStop(1, "rgba(255,200,120,0)");
+        ctx.fillStyle = pool;
+        ctx.fillRect(lampX - 40 * sc, y - 14 * sc, 80 * sc, 28 * sc);
+      }
+    }
+  }
+
+  private drawSkyline(heightMul: number, color: string, parallax: number, seed: number) {
+    const { ctx, w } = this;
+    const unit = this.horizonY / 80;
+    let x = -40 - this.player.pos.x * parallax;
+    for (let i = 0; x < w + 40; i++) {
+      const bw = 16 + ((i * seed * 7) % 30);
+      const bh = (14 + ((i * seed * 13) % 40)) * heightMul * unit;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, this.horizonY - bh, bw, bh + 1);
+      ctx.fillStyle = "rgba(255,190,110,0.5)";
+      for (let wy = 4; wy < bh - 4; wy += 7) {
+        for (let wx = 3; wx < bw - 4; wx += 6) {
+          if ((i * 31 + wx * 17 + wy * 13 + seed) % 11 === 0) ctx.fillRect(x + wx, this.horizonY - bh + wy, 2, 2);
+        }
+      }
+      x += bw + ((i * seed) % 9);
     }
   }
 
@@ -1015,14 +1282,14 @@ export class GameEngine {
         r: (1.5 + Math.random() * 2.5) * s,
       });
     }
-    this.bloods.push({ pos: { x, y }, t: 0, particles });
+    this.bloods.push({ pos: { x: this.screenToLaneX(x, y), y }, t: 0, particles });
   }
 
   private drawBlood(s: BloodSplat) {
     const { ctx } = this;
     const fade = Math.max(0, 1 - s.t / 6);
     ctx.save();
-    ctx.translate(s.pos.x, s.pos.y);
+    ctx.translate(this.toScreenX(s.pos.x, s.pos.y), s.pos.y);
     ctx.globalAlpha = 0.4 + fade * 0.3;
     ctx.fillStyle = "#3a0606";
     for (const p of s.particles) {
