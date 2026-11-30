@@ -15,13 +15,13 @@ const features = [
   },
   {
     title: "Shootable Gates",
-    description: "Paired blue (+) and red (-) panels slide down the lane. Shoot to bump their value before you steer through.",
+    description: "Paired gates slide down the lane: blue grows the squad, amber upgrades your weapon, red hurts. Shoot a numbered gate to raise it before you steer through.",
     icon: "\uD83D\uDEA7",
     gradient: "from-blue-500/20 to-red-500/20",
   },
   {
     title: "Companion Crowd",
-    description: "Positive gates add allies. Each ally fires a parallel stream and raises your total fire rate.",
+    description: "Squad gates add allies. More allies means more bullet streams and a faster fire rate.",
     icon: "\uD83E\uDDD1",
     gradient: "from-amber-500/20 to-yellow-500/20",
   },
@@ -43,13 +43,13 @@ const steps = [
   {
     step: "2",
     title: "Pick Your Gate",
-    description: "Blue is good, red is bad. Shoot either one first to flip the sign.",
+    description: "Blue grows the squad, amber upgrades weapons, red hurts. Shoot a numbered gate to raise it first.",
     icon: "\uD83C\uDFAF",
   },
   {
     step: "3",
     title: "Out-damage the Boss",
-    description: "Bosses take many hits. Companions and upgrades close the gap.",
+    description: "Bosses take many hits. Pickups, perks and upgrades close the gap.",
     icon: "\uD83D\uDC80",
   },
 ];

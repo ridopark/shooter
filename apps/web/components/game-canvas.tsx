@@ -33,8 +33,6 @@ export function GameCanvas() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    setMutedUI(isMuted());
-    setBest({ score: Number(localStorage.getItem(BEST_KEY)) || 0, isNew: false });
 
     const onState = (s: GameState) => {
       if (s.gameOver && s.score > (Number(localStorage.getItem(BEST_KEY)) || 0)) {
@@ -53,6 +51,8 @@ export function GameCanvas() {
         .catch((): Upgrades => ({ damage: 0, fireRate: 0, maxHp: 0, startAllies: 0 })),
     ]).then(([, upgrades]) => {
       if (cancelled) return;
+      setMutedUI(isMuted());
+      setBest({ score: Number(localStorage.getItem(BEST_KEY)) || 0, isNew: false });
       setReady(true);
       const engine = new GameEngine(canvas, onState, upgrades);
       engineRef.current = engine;

@@ -10,6 +10,8 @@ export function PlayerName() {
 
   useEffect(() => {
     const stored = localStorage.getItem(KEY) || "";
+    // Read after mount: localStorage does not exist during server render.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setName(stored);
     setSaved(stored);
   }, []);

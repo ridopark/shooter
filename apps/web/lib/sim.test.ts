@@ -1,0 +1,266 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Simulation } from "./sim";
+import type { Enemy, Gate, GameState } from "./types";
+
+const TICK = 0.001;
+
+function enemy(kind: Enemy["kind"], x: number, y: number, hp = 1): Enemy {
+  return { pos: { x, y }, vel: { x: 0, y: 0 }, radius: 14, hp, maxHp: hp, kind, phase: 0, hitFlash: 0, slowT: 0, cooldown: 99 };
+}
+
+function gate(side: Gate["side"], y: number, kind: Gate["kind"], value: number): Gate {
+  return { pairId: 1, side, y, kind, value, hits: 0, bumps: 0, passed: false };
+}
+
+function run(sim: Simulation, seconds: number, step = 0.05) {
+  for (let t = 0; t < seconds; t += step) sim.update(step);
+}
+
+describe("Simulation", () => {
+  let sim: Simulation;
+  let last: GameState | null;
+
+  beforeEach(() => {
+    // 0.99 keeps every random drop, explosion and spawn roll on its "nothing special" branch.
+    vi.spyOn(Math, "random").mockReturnValue(0.99);
+    last = null;
+    sim = new Simulation((s) => (last = s));
+    sim.resize(400, 800);
+    sim.begin();
+    sim.player.pos.x = -0.5;
+  });
+
+  function passGate(left: [Gate["kind"], number], right: [Gate["kind"], number]) {
+    sim.gates.push(gate("left", sim.playerScreenY - 1, ...left), gate("right", sim.playerScreenY - 1, ...right));
+    sim.update(0.05);
+  }
+
+  function leak(kind: Enemy["kind"] = "grunt") {
+    sim.enemies.push(enemy(kind, 0, sim.groundY + 1));
+    sim.update(TICK);
+  }
+
+  describe("gates", () => {
+    it("applies the gate on the player's side only", () => {
+      passGate(["allies", 5], ["allies", -3]);
+      expect(sim.state.allies).toBe(5);
+      expect(sim.state.hp).toBe(5);
+    });
+
+    it("takes the overflow of a negative gate out of HP", () => {
+      sim.state.allies = 1;
+      passGate(["allies", -3], ["allies", 5]);
+      expect(sim.state.allies).toBe(0);
+      expect(sim.state.hp).toBe(3);
+    });
+
+    it("doubles and halves the whole squad, counting the player", () => {
+      sim.state.allies = 3;
+      passGate(["mult", 2], ["allies", 1]);
+      expect(sim.state.allies).toBe(7);
+      sim.gates = [];
+      passGate(["mult", 0.5], ["allies", 1]);
+      expect(sim.state.allies).toBe(3);
+    });
+
+    it("grants weapon upgrades and heals", () => {
+      passGate(["pierce", 1], ["allies", 1]);
+      expect(sim.state.mods.pierce).toBe(1);
+      sim.gates = [];
+      sim.state.hp = 3;
+      passGate(["heal", 1], ["allies", 1]);
+      expect(sim.state.hp).toBe(4);
+    });
+
+    it("charges more hits for each successive +1", () => {
+      const g = gate("left", 400, "allies", 2);
+      sim.gates.push(g);
+      const hit = (count: number) => {
+        for (let i = 0; i < count; i++) {
+          sim.bullets.push({ pos: { x: -0.5, y: 400 }, vel: { x: 0, y: 0 }, damage: 1, pierce: 0, bounces: 0 });
+        }
+        sim.update(TICK);
+        sim.bullets = [];
+      };
+      hit(3);
+      expect(g.value).toBe(3);
+      hit(5);
+      expect(g.value).toBe(3);
+      hit(1);
+      expect(g.value).toBe(4);
+    });
+
+    it("ignores bullets on gates without a number", () => {
+      const g = gate("left", 400, "mult", 2);
+      sim.gates.push(g);
+      sim.bullets.push({ pos: { x: -0.5, y: 400 }, vel: { x: 0, y: 0 }, damage: 1, pierce: 0, bounces: 0 });
+      sim.update(TICK);
+      expect(g.value).toBe(2);
+      expect(g.hits).toBe(0);
+    });
+  });
+
+  describe("damage", () => {
+    it("costs HP and resets the combo when a zombie gets through", () => {
+      sim.state.combo = 20;
+      sim.comboT = 2;
+      leak();
+      expect(sim.state.hp).toBe(4);
+      expect(sim.state.combo).toBe(0);
+      expect(sim.enemies).toHaveLength(0);
+    });
+
+    it("charges more for bigger zombies", () => {
+      leak("tank");
+      expect(sim.state.hp).toBe(3);
+    });
+
+    it("spends a shield instead of HP and keeps the combo", () => {
+      sim.state.shield = true;
+      sim.state.combo = 20;
+      sim.comboT = 2;
+      leak();
+      expect(sim.state.hp).toBe(5);
+      expect(sim.state.shield).toBe(false);
+      expect(sim.state.combo).toBe(20);
+    });
+
+    it("spends three squad members with Bodyguards", () => {
+      sim.state.perks.guard = 1;
+      sim.state.allies = 4;
+      leak();
+      expect(sim.state.hp).toBe(5);
+      expect(sim.state.allies).toBe(1);
+    });
+
+    it("ends the run after the death sequence", () => {
+      sim.state.hp = 1;
+      leak();
+      expect(sim.state.gameOver).toBe(false);
+      run(sim, 1.2);
+      expect(sim.state.gameOver).toBe(true);
+      expect(last?.gameOver).toBe(true);
+    });
+
+    it("revives once with Second Wind", () => {
+      sim.state.perks.secondWind = 1;
+      sim.state.hp = 1;
+      leak();
+      expect(sim.state.hp).toBe(2);
+      sim.state.hp = 1;
+      leak();
+      run(sim, 1.2);
+      expect(sim.state.gameOver).toBe(true);
+    });
+  });
+
+  describe("kills", () => {
+    it("scores with the combo multiplier", () => {
+      sim.state.combo = 14;
+      sim.comboT = 2;
+      sim.enemies.push(enemy("grunt", 0, 300, 0));
+      sim.update(TICK);
+      expect(sim.state.combo).toBe(15);
+      expect(sim.state.comboMult).toBe(1.5);
+      expect(sim.state.score).toBe(15);
+      expect(sim.state.coins).toBe(1);
+    });
+
+    it("doubles score and coins while the double pickup is active", () => {
+      sim.state.doubleT = 5;
+      sim.enemies.push(enemy("tank", 0, 300, 0));
+      sim.update(TICK);
+      expect(sim.state.score).toBe(80);
+      expect(sim.state.coins).toBe(6);
+    });
+
+    it("drops the combo after a lull", () => {
+      sim.enemies.push(enemy("grunt", 0, 300, 0));
+      sim.update(TICK);
+      expect(sim.state.combo).toBe(1);
+      sim.update(0.05);
+      sim.enemyAccum = -10;
+      run(sim, 2.6);
+      expect(sim.state.combo).toBe(0);
+    });
+
+    it("splits a splitter into two runners", () => {
+      sim.enemies.push(enemy("splitter", 0, 300, 0));
+      sim.update(TICK);
+      expect(sim.enemies.map((e) => e.kind)).toEqual(["runner", "runner"]);
+    });
+
+    it("hurts the player when an exploder dies next to them", () => {
+      sim.player.pos.x = 0;
+      sim.enemies.push(enemy("exploder", 0, sim.playerScreenY - 20, 0));
+      sim.update(TICK);
+      expect(sim.state.hp).toBe(4);
+    });
+
+    it("damages other zombies when an exploder dies far away", () => {
+      const bystander = enemy("tank", 0.05, 310, 5);
+      sim.enemies.push(enemy("exploder", 0, 300, 0), bystander);
+      sim.update(TICK);
+      expect(sim.state.hp).toBe(5);
+      expect(bystander.hp).toBe(2);
+    });
+
+    it("lets a piercing bullet hit a second zombie", () => {
+      const shoot = (pierce: number) => {
+        sim.enemies = [enemy("tank", 0.3, 400, 5), enemy("tank", 0.3, 380, 5)];
+        sim.bullets = [{ pos: { x: 0.3, y: 405 }, vel: { x: 0, y: -360 }, damage: 1, pierce, bounces: 0 }];
+        for (let i = 0; i < 40 && sim.bullets.length > 0; i++) sim.update(0.005);
+        return sim.enemies.map((e) => e.hp);
+      };
+      expect(shoot(0)).toEqual([4, 5]);
+      expect(shoot(1)).toEqual([4, 4]);
+    });
+  });
+
+  describe("perks", () => {
+    function reachWaveTwo() {
+      sim.state.waveKills = sim.state.waveTarget - 1;
+      sim.enemies.push(enemy("grunt", 0, 300, 0));
+      sim.update(TICK);
+      sim.enemyAccum = -10;
+      run(sim, 1);
+    }
+
+    it("offers three perks on reaching wave 2 and freezes the run", () => {
+      reachWaveTwo();
+      expect(sim.state.wave).toBe(2);
+      expect(sim.state.perkChoices).toHaveLength(3);
+      const frozenAt = sim.state.durationMs;
+      run(sim, 1);
+      expect(sim.state.durationMs).toBe(frozenAt);
+    });
+
+    it("applies the chosen perk and resumes", () => {
+      reachWaveTwo();
+      const pick = sim.state.perkChoices![0];
+      sim.choosePerk(pick);
+      expect(sim.state.perks[pick]).toBe(1);
+      expect(sim.state.perkChoices).toBeNull();
+      const before = sim.state.durationMs;
+      sim.update(0.05);
+      expect(sim.state.durationMs).toBeGreaterThan(before);
+    });
+
+    it("does not offer a perk that is already maxed", () => {
+      sim.state.perks.guard = 1;
+      sim.state.perks.secondWind = 2;
+      reachWaveTwo();
+      expect(sim.state.perkChoices).not.toContain("guard");
+      expect(sim.state.perkChoices).not.toContain("secondWind");
+    });
+  });
+
+  it("does not advance while paused", () => {
+    sim.setPaused(true);
+    sim.update(0.05);
+    expect(sim.state.durationMs).toBe(0);
+    sim.setPaused(false);
+    sim.update(0.05);
+    expect(sim.state.durationMs).toBe(50);
+  });
+});
