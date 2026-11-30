@@ -1,3 +1,5 @@
+import type { PerkId } from "./perks";
+
 export type Vec2 = { x: number; y: number };
 
 export type Player = {
@@ -12,7 +14,10 @@ export type Bullet = {
   pos: Vec2;
   vel: Vec2;
   damage: number;
+  pierce: number;
+  bounces: number;
   hitGates?: Set<number>;
+  hitEnemies?: Set<Enemy>;
 };
 
 export type Enemy = {
@@ -21,9 +26,16 @@ export type Enemy = {
   radius: number;
   hp: number;
   maxHp: number;
-  kind: "grunt" | "runner" | "tank" | "boss";
+  kind: "grunt" | "runner" | "tank" | "spitter" | "exploder" | "splitter" | "boss";
   phase: number;
   hitFlash: number;
+  slowT: number;
+  cooldown: number;
+};
+
+export type Spit = {
+  pos: Vec2;
+  vel: Vec2;
 };
 
 export type DeathFX = {
@@ -58,12 +70,26 @@ export type Floater = {
   size: number;
 };
 
+export type Mods = { fireRate: number; damage: number; pierce: number; spread: number };
+
+export type GateKind = "allies" | "mult" | "heal" | keyof Mods;
+
 export type Gate = {
   pairId: number;
   side: "left" | "right";
   y: number;
+  kind: GateKind;
   value: number;
+  hits: number;
+  bumps: number;
   passed: boolean;
+};
+
+export type PickupKind = "rapid" | "shield" | "bomb" | "double";
+
+export type Pickup = {
+  pos: Vec2;
+  kind: PickupKind;
 };
 
 export type GameState = {
@@ -79,4 +105,14 @@ export type GameState = {
   paused: boolean;
   waveKills: number;
   waveTarget: number;
+  mods: Mods;
+  combo: number;
+  comboMult: number;
+  comboLeft: number;
+  bestCombo: number;
+  rapidT: number;
+  doubleT: number;
+  shield: boolean;
+  perks: Record<PerkId, number>;
+  perkChoices: PerkId[] | null;
 };

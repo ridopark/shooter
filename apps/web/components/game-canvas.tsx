@@ -8,10 +8,12 @@ import { loadAssets } from "@/lib/assets";
 import { fetchPlayer, submitRun, type Upgrades } from "@/lib/api";
 import { getPlayerId, getPlayerName } from "@/lib/player";
 import { Leaderboard } from "@/components/leaderboard";
+import { PERKS } from "@/lib/perks";
 import type { GameState } from "@/lib/types";
 
 const BEST_KEY = "shooter.bestScore";
 const HUD_BUTTON = "pointer-events-auto w-8 h-8 flex items-center justify-center bg-black/55 border border-white/10 rounded text-white leading-none";
+const CHIP = "px-1.5 py-0.5 bg-black/55 border border-white/10 rounded";
 const OVERLAY = "absolute inset-0 flex items-center justify-center p-4 safe-top safe-bottom";
 const PRIMARY_BUTTON = "w-full px-6 py-3 bg-red-600 hover:bg-red-500 active:bg-red-700 rounded font-bold tracking-wider";
 const SECONDARY_BUTTON = "flex-1 px-3 py-2 text-center text-sm bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded";
@@ -113,12 +115,16 @@ export function GameCanvas() {
   const started = state?.started ?? false;
   const paused = state?.paused ?? false;
   const gameOver = state?.gameOver ?? false;
+  const perkChoices = state?.perkChoices ?? null;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const engine = engineRef.current;
       if (!engine || e.repeat) return;
-      if (e.key === "p" || e.key === "P" || e.key === "Escape") {
+      const perk = perkChoices?.[Number(e.key) - 1];
+      if (perk && !paused) {
+        engine.choosePerk(perk);
+      } else if (e.key === "p" || e.key === "P" || e.key === "Escape") {
         engine.setPaused(!paused);
       } else if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -136,7 +142,7 @@ export function GameCanvas() {
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onHide);
     };
-  }, [started, paused, gameOver, retry]);
+  }, [started, paused, gameOver, perkChoices, retry]);
 
   return (
     <div ref={wrapRef} className="relative w-full h-[100dvh] max-w-[480px] mx-auto bg-gray-900 no-touch">
@@ -163,8 +169,18 @@ export function GameCanvas() {
                 </span>
               </div>
             </div>
-            <div className="text-xl font-bold tabular-nums drop-shadow-[0_2px_2px_rgba(0,0,0,0.9)]" aria-label="Score">
+            <div className="relative text-xl font-bold tabular-nums drop-shadow-[0_2px_2px_rgba(0,0,0,0.9)]" aria-label="Score">
               {state.score}
+              {state.combo >= 3 && (
+                <div className="absolute left-1/2 top-[5.75rem] -translate-x-1/2 flex flex-col items-center text-amber-300 whitespace-nowrap">
+                  <span className="text-sm leading-none">
+                    {state.combo} KILLS{state.comboMult > 1 && ` x${state.comboMult}`}
+                  </span>
+                  <span className="mt-1 block w-14 h-1 bg-black/60 rounded-full overflow-hidden">
+                    <span className="block h-full bg-amber-300" style={{ width: `${state.comboLeft * 100}%` }} />
+                  </span>
+                </div>
+              )}
             </div>
             <div className="flex-1 flex justify-end gap-1">
               <button
@@ -206,6 +222,27 @@ export function GameCanvas() {
             </div>
             <span className="flex-1 text-right text-yellow-300 whitespace-nowrap tabular-nums">{state.coins} COINS</span>
           </div>
+          <div className="mt-1 flex flex-wrap gap-1 text-[10px] font-bold">
+            {state.shield && <span className={`${CHIP} text-cyan-300`}>SHIELD</span>}
+            {state.rapidT > 0 && <span className={`${CHIP} text-yellow-300`}>RAPID {Math.ceil(state.rapidT)}s</span>}
+            {state.doubleT > 0 && <span className={`${CHIP} text-pink-300`}>x2 SCORE {Math.ceil(state.doubleT)}s</span>}
+            {state.mods.damage > 0 && <span className={`${CHIP} text-amber-300`}>DMG +{state.mods.damage}</span>}
+            {state.mods.fireRate > 0 && <span className={`${CHIP} text-amber-300`}>RATE +{state.mods.fireRate}</span>}
+            {state.mods.pierce > 0 && <span className={`${CHIP} text-amber-300`}>PIERCE {state.mods.pierce}</span>}
+            {state.mods.spread > 0 && <span className={`${CHIP} text-amber-300`}>SPREAD {state.mods.spread}</span>}
+            {Object.entries(PERKS).map(([id, perk]) => {
+              const level = state.perks[id as keyof typeof PERKS];
+              const spent = id === "secondWind" && level > 1;
+              return (
+                level > 0 && (
+                  <span key={id} className={`${CHIP} ${spent ? "text-gray-500 line-through" : "text-violet-300"}`}>
+                    {perk.name.toUpperCase()}
+                    {perk.max > 1 && ` ${level}`}
+                  </span>
+                )
+              );
+            })}
+          </div>
         </div>
       )}
       {state && !started && (
@@ -214,14 +251,40 @@ export function GameCanvas() {
             <div className="text-2xl font-bold tracking-widest text-red-400">HOLD THE LINE</div>
             <ul className="text-xs text-gray-300 space-y-1.5 text-left w-full">
               <li><span className="text-white font-bold">Move:</span> drag, or A/D and arrow keys. Fire is automatic.</li>
-              <li><span className="text-blue-300 font-bold">Blue gates</span> add squad members. <span className="text-red-400 font-bold">Red gates</span> take them.</li>
-              <li>Shoot a gate to raise its number before you pass it.</li>
-              <li>Shoot barrels to blow up everything nearby.</li>
+              <li><span className="text-blue-300 font-bold">Blue gates</span> grow the squad, <span className="text-amber-300 font-bold">amber</span> upgrade weapons, <span className="text-red-400 font-bold">red</span> hurt.</li>
+              <li>Shoot a numbered gate to raise it before you pass.</li>
+              <li>Grab the glowing pickups big zombies drop.</li>
+              <li>Chain kills without getting hit for a score multiplier.</li>
             </ul>
             {best.score > 0 && <div className="text-xs text-gray-400">Best: <span className="text-yellow-300 font-bold">{best.score}</span></div>}
             <button onClick={() => engineRef.current?.begin()} className={PRIMARY_BUTTON} autoFocus>
               START
             </button>
+          </div>
+        </div>
+      )}
+      {perkChoices && !paused && (
+        <div className={`${OVERLAY} bg-black/65`}>
+          <div className="animate-pop flex flex-col gap-2 w-full max-w-xs text-white">
+            <div className="text-center text-xl font-bold tracking-widest text-violet-300">CHOOSE A PERK</div>
+            {perkChoices.map((id, i) => (
+              <button
+                key={id}
+                onClick={() => engineRef.current?.choosePerk(id)}
+                className="flex items-center gap-3 p-3 text-left rounded-lg bg-gray-900 border border-violet-500/40 hover:border-violet-300 hover:bg-gray-800 active:bg-gray-700"
+              >
+                <span className="w-6 h-6 shrink-0 flex items-center justify-center rounded bg-violet-500/20 text-violet-200 text-xs font-bold">
+                  {i + 1}
+                </span>
+                <span className="min-w-0">
+                  <span className="block font-bold">
+                    {PERKS[id].name}
+                    {state && state.perks[id] > 0 && <span className="text-violet-300"> +1</span>}
+                  </span>
+                  <span className="block text-xs text-gray-400">{PERKS[id].desc}</span>
+                </span>
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -258,6 +321,8 @@ export function GameCanvas() {
               <span className="text-right">{best.score}</span>
               <span className="text-gray-400">Wave</span>
               <span className="text-right">{state.wave}</span>
+              <span className="text-gray-400">Best combo</span>
+              <span className="text-right">{state.bestCombo}</span>
               <span className="text-gray-400">Coins earned</span>
               <span className="text-right text-yellow-300">+{state.coins}</span>
               <span className="text-gray-400">Time</span>

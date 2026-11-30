@@ -164,6 +164,18 @@ export function playSound(event: string) {
       tone(294, 294, 0.09, "square", 0.2, 0.06);
       tone(196, 196, 0.16, "square", 0.2, 0.12);
       break;
+    case "pickup":
+      tone(660, 660, 0.07, "triangle", 0.28);
+      tone(880, 880, 0.07, "triangle", 0.28, 0.06);
+      tone(1320, 1320, 0.16, "triangle", 0.28, 0.12);
+      break;
+    case "shield":
+      tone(1200, 300, 0.25, "triangle", 0.3);
+      noise(0.12, 0.15, "highpass", 4000);
+      break;
+    case "spit":
+      tone(520, 180, 0.16, "sawtooth", 0.16);
+      break;
     case "wave":
       tone(392, 392, 0.12, "triangle", 0.3);
       tone(587, 587, 0.12, "triangle", 0.3, 0.1);

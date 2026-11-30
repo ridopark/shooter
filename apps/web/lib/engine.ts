@@ -1,7 +1,22 @@
-import type { Barrel, BloodSplat, Bullet, DeathFX, Enemy, Explosion, Floater, Gate, GameState, Player } from "./types";
+import type {
+  Barrel,
+  BloodSplat,
+  Bullet,
+  DeathFX,
+  Enemy,
+  Explosion,
+  Floater,
+  Gate,
+  GameState,
+  Pickup,
+  PickupKind,
+  Player,
+  Spit,
+} from "./types";
 import { BULLET_SPEED, ENEMY_SPEED, PLAYER_RADIUS } from "./constants";
 import { initAudio, playSound, resumeAudio, startMusic, stopMusic, suspendAudio } from "./audio";
 import { getAssets } from "./assets";
+import { PERKS, PERK_IDS, type PerkId } from "./perks";
 import type { Upgrades } from "./api";
 
 type Listener = (s: GameState) => void;
@@ -12,6 +27,9 @@ const KINDS = {
   grunt: { score: 10, coins: 1, kills: 1, dmg: 1, radius: 14, speed: 1, size: 1.8, stretch: 1 },
   runner: { score: 15, coins: 1, kills: 1, dmg: 1, radius: 12, speed: 1.7, size: 1.5, stretch: 0.8 },
   tank: { score: 40, coins: 3, kills: 2, dmg: 2, radius: 24, speed: 0.6, size: 2.5, stretch: 1.25 },
+  spitter: { score: 25, coins: 2, kills: 1, dmg: 1, radius: 14, speed: 0.7, size: 1.9, stretch: 0.9 },
+  exploder: { score: 20, coins: 1, kills: 1, dmg: 2, radius: 15, speed: 1.3, size: 1.9, stretch: 1.1 },
+  splitter: { score: 20, coins: 2, kills: 1, dmg: 1, radius: 18, speed: 0.85, size: 2.2, stretch: 1.05 },
   boss: { score: 200, coins: 50, kills: 5, dmg: 3, radius: 38, speed: 0.18, size: 3.0, stretch: 1 },
 } as const;
 
@@ -20,6 +38,40 @@ const GROUND_SPEED = ENEMY_SPEED * 0.45;
 const DEATH_TIME = 1.1;
 const BANNER_TIME = 1.8;
 const MAX_VISIBLE_ALLIES = 20;
+const COMBO_WINDOW = 2.5;
+const COMBO_STEP = 15;
+const SPIT_SPEED = 220;
+
+const BLUE = "80,160,255";
+const RED = "255,70,70";
+const AMBER = "255,180,60";
+
+function gateStyle(g: Gate): { label: string; color: string; good: boolean } {
+  switch (g.kind) {
+    case "allies":
+      return g.value >= 0 ? { label: `+${g.value}`, color: BLUE, good: true } : { label: `${g.value}`, color: RED, good: false };
+    case "mult":
+      return g.value > 1 ? { label: "x2", color: BLUE, good: true } : { label: "/2", color: RED, good: false };
+    case "heal":
+      return { label: "+1 HP", color: "80,220,120", good: true };
+    case "fireRate":
+      return { label: "RATE+", color: AMBER, good: true };
+    case "damage":
+      return { label: "DMG+", color: AMBER, good: true };
+    case "pierce":
+      return { label: "PIERCE", color: AMBER, good: true };
+    case "spread":
+      return { label: "SPREAD", color: AMBER, good: true };
+  }
+}
+
+const PICKUPS: Record<PickupKind, { label: string; color: string }> = {
+  rapid: { label: "RAPID FIRE", color: "255,220,80" },
+  shield: { label: "SHIELD", color: "90,220,255" },
+  bomb: { label: "BOMB", color: "255,90,70" },
+  double: { label: "DOUBLE SCORE", color: "255,160,220" },
+};
+const PICKUP_KINDS = Object.keys(PICKUPS) as PickupKind[];
 
 function freshState(): GameState {
   return {
@@ -35,6 +87,16 @@ function freshState(): GameState {
     paused: false,
     waveKills: 0,
     waveTarget: 15,
+    mods: { fireRate: 0, damage: 0, pierce: 0, spread: 0 },
+    combo: 0,
+    comboMult: 1,
+    comboLeft: 0,
+    bestCombo: 0,
+    rapidT: 0,
+    doubleT: 0,
+    shield: false,
+    perks: Object.fromEntries(PERK_IDS.map((id) => [id, 0])) as Record<PerkId, number>,
+    perkChoices: null,
   };
 }
 
@@ -72,6 +134,10 @@ export class GameEngine {
   private shakeT = 0;
   private spawnCount = 0;
   private floaters: Floater[] = [];
+  private pickups: Pickup[] = [];
+  private spits: Spit[] = [];
+  private comboT = 0;
+  private perkOfferT = 0;
   private banner: { text: string; color: string; t: number } | null = null;
   private hurtFlash = 0;
   private gateFlash = { t: 0, color: "80,160,255" };
@@ -156,6 +222,10 @@ export class GameEngine {
     this.spawnCount = 0;
     this.muzzleFlash = 0;
     this.floaters = [];
+    this.pickups = [];
+    this.spits = [];
+    this.comboT = 0;
+    this.perkOfferT = 0;
     this.hurtFlash = 0;
     this.gateFlash.t = 0;
     this.hitStop = 0;
@@ -271,71 +341,222 @@ export class GameEngine {
   private spawnGatePair() {
     const id = this.nextGateId++;
     const y = this.horizonY + 5;
-    const pos = 2 + Math.floor(Math.random() * 8);
-    const neg = -(2 + Math.floor(Math.random() * 6));
-    const posOnLeft = Math.random() < 0.5;
-    const leftVal = posOnLeft ? pos : neg;
-    const rightVal = posOnLeft ? neg : pos;
-    this.gates.push({ pairId: id, side: "left", y, value: leftVal, passed: false });
-    this.gates.push({ pairId: id, side: "right", y, value: rightVal, passed: false });
+    // Three kinds of pair: good vs bad, two different goods (a trade-off), or two bads (pick the lesser evil).
+    const roll = this.state.wave >= 2 ? Math.random() : Math.random() * 0.8;
+    const a = this.rollGate(roll < 0.8);
+    let b = this.rollGate(roll >= 0.4 && roll < 0.8);
+    while (roll >= 0.4 && roll < 0.8 && b.kind === a.kind) b = this.rollGate(true);
+    const [left, right] = Math.random() < 0.5 ? [a, b] : [b, a];
+    this.gates.push({ pairId: id, side: "left", y, ...left, hits: 0, bumps: 0, passed: false });
+    this.gates.push({ pairId: id, side: "right", y, ...right, hits: 0, bumps: 0, passed: false });
+  }
+
+  private rollGate(good: boolean): Pick<Gate, "kind" | "value"> {
+    if (!good) {
+      return Math.random() < 0.25 ? { kind: "mult", value: 0.5 } : { kind: "allies", value: -(2 + Math.floor(Math.random() * 6)) };
+    }
+    const allies: Pick<Gate, "kind" | "value"> = { kind: "allies", value: 2 + Math.floor(Math.random() * 8) };
+    const options: Pick<Gate, "kind" | "value">[] = [
+      allies,
+      allies,
+      { kind: "mult", value: 2 },
+      { kind: "fireRate", value: 1 },
+      { kind: "damage", value: 1 },
+    ];
+    if (this.state.mods.pierce < 3) options.push({ kind: "pierce", value: 1 });
+    if (this.state.mods.spread < 2) options.push({ kind: "spread", value: 1 });
+    if (this.state.hp < this.state.maxHp) options.push({ kind: "heal", value: 1 }, { kind: "heal", value: 1 });
+    return options[Math.floor(Math.random() * options.length)];
   }
 
   private explodeBarrel(ba: Barrel) {
-    const bx = this.toScreenX(ba.pos.x, ba.pos.y);
-    const sc = this.scaleAt(ba.pos.y);
-    const aoeScreen = 110 * sc;
-    this.explosions.push({ pos: { x: bx, y: ba.pos.y }, t: 0, radius: aoeScreen });
-    this.shakeT = Math.max(this.shakeT, 0.25);
+    const radius = 110 * this.scaleAt(ba.pos.y) * (1 + this.state.perks.demolition * 0.5);
+    this.blast(this.toScreenX(ba.pos.x, ba.pos.y), ba.pos.y, radius, 8, 0.25);
+  }
+
+  // Area damage in screen space. Enemies it kills are picked up by the death pass, so blasts can chain.
+  private blast(x: number, y: number, radius: number, dmg: number, shake: number) {
+    this.explosions.push({ pos: { x, y }, t: 0, radius });
+    this.shakeT = Math.max(this.shakeT, shake);
     playSound("explosion");
 
     for (const e of this.enemies) {
       const ex = this.toScreenX(e.pos.x, e.pos.y);
-      const dx = ex - bx;
-      const dy = e.pos.y - ba.pos.y;
-      if (dx * dx + dy * dy <= aoeScreen * aoeScreen) {
-        e.hp -= 8;
+      const dx = ex - x;
+      const dy = e.pos.y - y;
+      if (e.hp > 0 && dx * dx + dy * dy <= radius * radius) {
+        e.hp -= dmg;
         e.hitFlash = 0.15;
         this.spawnBlood(ex, e.pos.y, 6, this.scaleAt(e.pos.y));
       }
     }
     for (const other of this.barrels) {
-      if (other === ba || other.hp <= 0) continue;
-      const ox = this.toScreenX(other.pos.x, other.pos.y);
-      const dx = ox - bx;
-      const dy = other.pos.y - ba.pos.y;
-      if (dx * dx + dy * dy <= aoeScreen * aoeScreen) {
-        other.hp = 0;
-      }
+      if (other.hp <= 0) continue;
+      const dx = this.toScreenX(other.pos.x, other.pos.y) - x;
+      const dy = other.pos.y - y;
+      if (dx * dx + dy * dy <= radius * radius) other.hp = 0;
     }
   }
 
-  private applyGate(value: number) {
-    if (value >= 0) {
-      this.state.allies = Math.min(40, this.state.allies + value);
-    } else {
-      const remaining = this.state.allies + value;
-      if (remaining >= 0) {
-        this.state.allies = remaining;
-      } else {
-        this.state.allies = 0;
-        this.hurt(-remaining);
+  private enemyHp(kind: Enemy["kind"]): number {
+    const w = this.state.wave;
+    switch (kind) {
+      case "tank":
+        return 4 + w;
+      case "spitter":
+        return 2 + Math.floor(w / 3);
+      case "splitter":
+        return 3 + Math.floor(w / 4);
+      case "exploder":
+        return 2;
+      case "boss":
+        return 50 + w * 10;
+      default:
+        return 1 + Math.floor((w - 1) / 4);
+    }
+  }
+
+  private makeEnemy(kind: Enemy["kind"], x: number, y: number, radius: number = KINDS[kind].radius): Enemy {
+    const hp = this.enemyHp(kind);
+    const waveSpeed = kind === "boss" ? 1 : 0.45 + (this.state.wave - 1) * 0.03;
+    return {
+      pos: { x, y },
+      vel: { x: 0, y: ENEMY_SPEED * waveSpeed * KINDS[kind].speed },
+      radius,
+      hp,
+      maxHp: hp,
+      kind,
+      phase: Math.random() * Math.PI * 2,
+      hitFlash: 0,
+      slowT: 0,
+      cooldown: 1.2,
+    };
+  }
+
+  private rollPerks(): PerkId[] {
+    const pool = PERK_IDS.filter((id) => this.state.perks[id] < PERKS[id].max);
+    const picks: PerkId[] = [];
+    while (picks.length < 3 && pool.length > 0) {
+      picks.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+    }
+    return picks;
+  }
+
+  choosePerk(id: PerkId) {
+    const s = this.state;
+    if (!s.perkChoices?.includes(id)) return;
+    s.perks[id] += 1;
+    if (id === "armor") {
+      s.maxHp += 2;
+      s.hp = Math.min(s.maxHp, s.hp + 2);
+    }
+    s.perkChoices = null;
+    playSound("pickup");
+    this.listener({ ...s });
+  }
+
+  private clearScreen() {
+    for (const e of this.enemies) {
+      e.hp -= 12;
+      e.hitFlash = 0.15;
+    }
+    this.spits = [];
+    this.explosions.push({ pos: { x: this.w / 2, y: this.h * 0.45 }, t: 0, radius: this.w });
+    this.shakeT = Math.max(this.shakeT, 0.4);
+    this.gateFlash = { t: 0.35, color: "255,255,255" };
+    playSound("explosion");
+  }
+
+  // Sends a spent bullet toward the nearest zombie it has not hit yet.
+  private ricochet(b: Bullet, from: Enemy): boolean {
+    const bx = this.toScreenX(b.pos.x, b.pos.y);
+    let target: Enemy | null = null;
+    let best = 220 * 220;
+    for (const e of this.enemies) {
+      if (e === from || e.hp <= 0 || b.hitEnemies?.has(e)) continue;
+      const dx = this.toScreenX(e.pos.x, e.pos.y) - bx;
+      const dy = e.pos.y - b.pos.y;
+      if (dx * dx + dy * dy < best) {
+        best = dx * dx + dy * dy;
+        target = e;
       }
     }
+    if (!target) return false;
+    const time = Math.max(0.05, Math.sqrt(best) / (BULLET_SPEED * 0.6));
+    b.vel = { x: (target.pos.x - b.pos.x) / time, y: (target.pos.y - b.pos.y) / time };
+    return true;
+  }
+
+  private applyGate(g: Gate) {
+    const s = this.state;
+    const { label, color, good } = gateStyle(g);
+    switch (g.kind) {
+      case "allies": {
+        const remaining = s.allies + g.value;
+        s.allies = Math.max(0, Math.min(40, remaining));
+        if (remaining < 0) this.hurt(-remaining);
+        break;
+      }
+      case "mult": {
+        const squad = good ? (1 + s.allies) * 2 : Math.ceil((1 + s.allies) / 2);
+        s.allies = Math.min(40, squad - 1);
+        break;
+      }
+      case "heal":
+        s.hp = Math.min(s.maxHp, s.hp + 1);
+        break;
+      default:
+        s.mods[g.kind] += 1;
+    }
     const px = this.toScreenX(this.player.pos.x, this.playerScreenY);
-    const color = value >= 0 ? "80,160,255" : "255,70,70";
     this.gateFlash = { t: 0.35, color };
-    this.addFloater(px, this.playerScreenY - 70, (value >= 0 ? "+" : "") + value, `rgb(${color})`, 30);
-    playSound(value >= 0 ? "gate" : "gateBad");
+    this.addFloater(px, this.playerScreenY - 70, label, `rgb(${color})`, 30);
+    playSound(good ? "gate" : "gateBad");
+  }
+
+  private collect(kind: PickupKind) {
+    const s = this.state;
+    const { label, color } = PICKUPS[kind];
+    if (kind === "rapid") s.rapidT = 8;
+    if (kind === "double") s.doubleT = 10;
+    if (kind === "shield") s.shield = true;
+    if (kind === "bomb") this.clearScreen();
+    const px = this.toScreenX(this.player.pos.x, this.playerScreenY);
+    this.addFloater(px, this.playerScreenY - 70, label, `rgb(${color})`, 22);
+    playSound("pickup");
   }
 
   private hurt(dmg: number) {
     if (this.dyingT > 0) return;
-    this.state.hp = Math.max(0, this.state.hp - dmg);
+    const px = this.toScreenX(this.player.pos.x, this.playerScreenY);
+    if (this.state.shield) {
+      this.state.shield = false;
+      this.addFloater(px, this.playerScreenY - 45, "BLOCKED", `rgb(${PICKUPS.shield.color})`, 20);
+      playSound("shield");
+      return;
+    }
+    this.comboT = 0;
+    this.state.combo = 0;
+    this.state.comboMult = 1;
     this.hurtFlash = 0.45;
     this.shakeT = Math.max(this.shakeT, 0.3);
-    const px = this.toScreenX(this.player.pos.x, this.playerScreenY);
-    this.addFloater(px, this.playerScreenY - 45, `-${dmg} HP`, "#ff6060", 20);
     navigator.vibrate?.(60);
+    if (this.state.perks.guard > 0 && this.state.allies >= 3) {
+      this.state.allies -= 3;
+      this.addFloater(px, this.playerScreenY - 45, "-3 SQUAD", "#ff6060", 20);
+      playSound("damage");
+      return;
+    }
+    this.state.hp = Math.max(0, this.state.hp - dmg);
+    this.addFloater(px, this.playerScreenY - 45, `-${dmg} HP`, "#ff6060", 20);
+    if (this.state.hp <= 0 && this.state.perks.secondWind === 1) {
+      // 2 marks it as spent: it stays owned so it is never offered again.
+      this.state.perks.secondWind = 2;
+      this.state.hp = 2;
+      this.clearScreen();
+      this.banner = { text: "SECOND WIND", color: "#7dffb0", t: 0 };
+      return;
+    }
     if (this.state.hp <= 0) {
       this.dyingT = DEATH_TIME;
       this.shakeT = 0.5;
@@ -361,7 +582,7 @@ export class GameEngine {
   };
 
   private update(rawDt: number) {
-    if (!this.state.started || this.state.paused || this.state.gameOver) return;
+    if (!this.state.started || this.state.paused || this.state.gameOver || this.state.perkChoices) return;
 
     for (const f of this.floaters) {
       f.t += rawDt;
@@ -380,6 +601,16 @@ export class GameEngine {
 
     let dt = rawDt;
     const dying = this.dyingT > 0;
+    if (this.perkOfferT > 0 && !dying && (this.perkOfferT -= rawDt) <= 0) {
+      const choices = this.rollPerks();
+      if (choices.length > 0) {
+        this.state.perkChoices = choices;
+        this.pointer.active = false;
+        this.keys.left = this.keys.right = false;
+        this.listener({ ...this.state });
+        return;
+      }
+    }
     if (dying) {
       this.dyingT -= rawDt;
       if (this.dyingT <= 0) {
@@ -403,36 +634,56 @@ export class GameEngine {
     this.groundOffset += GROUND_SPEED * dt;
     this.muzzleFlash = Math.max(0, this.muzzleFlash - dt);
 
+    const mods = this.state.mods;
+    this.state.rapidT = Math.max(0, this.state.rapidT - dt);
+    this.state.doubleT = Math.max(0, this.state.doubleT - dt);
+    this.comboT = Math.max(0, this.comboT - dt);
+    this.state.comboLeft = this.comboT / COMBO_WINDOW;
+    if (this.comboT <= 0) {
+      this.state.combo = 0;
+      this.state.comboMult = 1;
+    }
+
     if (!dying) this.fireAccum += dt;
-    const effectiveFireRate = this.player.fireRate + this.state.allies * 0.5;
+    const effectiveFireRate =
+      (this.player.fireRate +
+        mods.fireRate +
+        this.state.allies * 0.5 +
+        this.state.perks.frenzy * (this.state.comboMult - 1) * 2) *
+      (this.state.rapidT > 0 ? 2 : 1);
     const fireInterval = 1 / effectiveFireRate;
+    const shoot = (x: number, y: number, vx = 0) =>
+      this.bullets.push({
+        pos: { x, y },
+        vel: { x: vx, y: -BULLET_SPEED * 0.6 },
+        damage: this.player.damage + mods.damage,
+        pierce: mods.pierce,
+        bounces: this.state.perks.ricochet,
+      });
     while (this.fireAccum >= fireInterval) {
       this.fireAccum -= fireInterval;
-      this.bullets.push({
-        pos: { x: this.player.pos.x, y: this.playerScreenY - 30 },
-        vel: { x: 0, y: -BULLET_SPEED * 0.6 },
-        damage: this.player.damage,
-      });
+      shoot(this.player.pos.x, this.playerScreenY - 30);
+      for (let k = 1; k <= mods.spread; k++) {
+        shoot(this.player.pos.x, this.playerScreenY - 30, 0.22 * k);
+        shoot(this.player.pos.x, this.playerScreenY - 30, -0.22 * k);
+      }
       const visibleAllies = Math.min(this.state.allies, 6);
       for (let i = 0; i < visibleAllies; i++) {
         const side = i % 2 === 0 ? -1 : 1;
         const ring = Math.floor(i / 2) + 1;
         const offset = side * 0.12 * ring;
         const allyLane = Math.max(-0.95, Math.min(0.95, this.player.pos.x + offset));
-        this.bullets.push({
-          pos: { x: allyLane, y: this.playerScreenY - 20 },
-          vel: { x: 0, y: -BULLET_SPEED * 0.6 },
-          damage: this.player.damage,
-        });
+        shoot(allyLane, this.playerScreenY - 20);
       }
       this.muzzleFlash = 0.05;
       playSound("shoot");
     }
 
     for (const b of this.bullets) {
+      b.pos.x += b.vel.x * dt;
       b.pos.y += b.vel.y * dt;
     }
-    this.bullets = this.bullets.filter((b) => b.pos.y > this.horizonY - 10);
+    this.bullets = this.bullets.filter((b) => b.pos.y > this.horizonY - 10 && b.pos.y < this.groundY + 20 && Math.abs(b.pos.x) < 1.1);
 
     this.gateAccum += dt;
     if (this.gateAccum > 14) {
@@ -444,13 +695,19 @@ export class GameEngine {
 
     for (const b of this.bullets) {
       for (const g of this.gates) {
-        if (g.passed) continue;
+        if (g.passed || g.kind !== "allies") continue;
         const gateHalfThickness = 18;
         if (Math.abs(b.pos.y - g.y) > gateHalfThickness) continue;
         const side = b.pos.x < 0 ? "left" : "right";
         if (side !== g.side) continue;
         if (b.hitGates?.has(g.pairId)) continue;
-        g.value += 1;
+        // Each +1 costs more hits than the last, so a big squad cannot inflate a gate without limit.
+        g.hits += 1;
+        if (g.hits >= 3 + g.bumps * 3) {
+          g.hits = 0;
+          g.bumps += 1;
+          g.value += 1;
+        }
         if (!b.hitGates) b.hitGates = new Set();
         b.hitGates.add(g.pairId);
       }
@@ -461,7 +718,7 @@ export class GameEngine {
       if (g.y < this.playerScreenY) continue;
       const side = this.player.pos.x < 0 ? "left" : "right";
       if (side !== g.side) continue;
-      this.applyGate(g.value);
+      this.applyGate(g);
       for (const other of this.gates) {
         if (other.pairId === g.pairId) other.passed = true;
       }
@@ -469,7 +726,6 @@ export class GameEngine {
     this.gates = this.gates.filter((g) => g.y < this.groundY + 40);
 
     const waveSpawnInterval = Math.max(0.25, 0.6 / (1 + (this.state.wave - 1) * 0.12));
-    const waveSpeedMul = 0.45 + (this.state.wave - 1) * 0.03;
 
     this.enemyAccum += dt;
     if (this.enemyAccum > waveSpawnInterval) {
@@ -479,36 +735,24 @@ export class GameEngine {
         const centerLane = (Math.random() - 0.5) * 1.2;
         for (let i = -1; i <= 1; i++) {
           const laneX = Math.max(-0.85, Math.min(0.85, centerLane + i * 0.22));
-          this.enemies.push({
-            pos: { x: laneX, y: this.horizonY + 5 + i * 8 },
-            vel: { x: 0, y: ENEMY_SPEED * waveSpeedMul },
-            radius: 24,
-            hp: 1,
-            maxHp: 1,
-            kind: "grunt",
-            phase: Math.random() * Math.PI * 2,
-            hitFlash: 0,
-          });
+          this.enemies.push(this.makeEnemy("grunt", laneX, this.horizonY + 5 + i * 8, 24));
         }
       } else {
         const roll = Math.random();
-        const kind = this.state.wave >= 3 && roll < 0.12 ? "tank" : this.state.wave >= 2 && roll < 0.35 ? "runner" : "grunt";
-        const hp = kind === "tank" ? 4 + this.state.wave : 1;
-        this.enemies.push({
-          pos: { x: (Math.random() - 0.5) * 1.6, y: this.horizonY + 5 },
-          vel: { x: 0, y: ENEMY_SPEED * waveSpeedMul * KINDS[kind].speed },
-          radius: KINDS[kind].radius,
-          hp,
-          maxHp: hp,
-          kind,
-          phase: Math.random() * Math.PI * 2,
-          hitFlash: 0,
-        });
+        const w = this.state.wave;
+        const kind =
+          w >= 3 && roll < 0.1 ? "tank"
+          : w >= 3 && roll < 0.18 ? "exploder"
+          : w >= 4 && roll < 0.25 ? "spitter"
+          : w >= 5 && roll < 0.31 ? "splitter"
+          : w >= 2 && roll < 0.5 ? "runner"
+          : "grunt";
+        this.enemies.push(this.makeEnemy(kind, (Math.random() - 0.5) * 1.6, this.horizonY + 5));
       }
     }
 
     this.barrelAccum += dt;
-    if (this.barrelAccum > 5.5) {
+    if (this.barrelAccum > 5.5 / (1 + this.state.perks.demolition)) {
       this.barrelAccum = 0;
       this.barrels.push({
         pos: { x: (Math.random() - 0.5) * 1.5, y: this.horizonY + 5 },
@@ -547,26 +791,37 @@ export class GameEngine {
     for (const ex of this.explosions) ex.t += dt;
     this.explosions = this.explosions.filter((ex) => ex.t < 0.45);
 
+    const scavenger = this.state.perks.scavenger;
+    for (const p of this.pickups) {
+      p.pos.y += GROUND_SPEED * 2.2 * dt;
+      p.pos.x += Math.sign(this.player.pos.x - p.pos.x) * Math.min(Math.abs(this.player.pos.x - p.pos.x), 0.35 * scavenger * dt);
+    }
+    this.pickups = this.pickups.filter((p) => {
+      const reachable = Math.abs(p.pos.y - this.playerScreenY) < 26 && Math.abs(p.pos.x - this.player.pos.x) < 0.2;
+      if (reachable && !dying) {
+        this.collect(p.kind);
+        return false;
+      }
+      return p.pos.y < this.groundY + 20;
+    });
+
     this.bossAccum += dt;
     if (this.bossAccum > 30 && !this.enemies.some((e) => e.kind === "boss")) {
       this.bossAccum = 0;
-      const bossHp = 50 + this.state.wave * 10;
-      this.enemies.push({
-        pos: { x: (Math.random() - 0.5) * 0.4, y: this.horizonY + 5 },
-        vel: { x: 0, y: ENEMY_SPEED * KINDS.boss.speed },
-        radius: KINDS.boss.radius,
-        hp: bossHp,
-        maxHp: bossHp,
-        kind: "boss",
-        phase: Math.random() * Math.PI * 2,
-        hitFlash: 0,
-      });
+      this.enemies.push(this.makeEnemy("boss", (Math.random() - 0.5) * 0.4, this.horizonY + 5));
       this.banner = { text: "BOSS INCOMING", color: "#ff5050", t: 0 };
       playSound("boss");
     }
 
     for (const e of this.enemies) {
-      e.pos.y += e.vel.y * dt;
+      e.slowT = Math.max(0, e.slowT - dt);
+      e.pos.y += e.vel.y * dt * (e.slowT > 0 ? 0.75 - this.state.perks.tar * 0.15 : 1);
+      if (e.kind === "spitter" && (e.cooldown -= dt) <= 0 && e.pos.y < this.playerScreenY - 140) {
+        e.cooldown = 2.8;
+        const time = (this.playerScreenY - e.pos.y) / SPIT_SPEED;
+        this.spits.push({ pos: { ...e.pos }, vel: { x: (this.player.pos.x - e.pos.x) / time, y: SPIT_SPEED } });
+        playSound("spit");
+      }
       if (e.kind === "runner") {
         const sway = Math.cos(this.t * 3 + e.phase) * 0.6 * dt;
         e.pos.x = Math.max(-0.85, Math.min(0.85, e.pos.x + sway));
@@ -574,9 +829,21 @@ export class GameEngine {
       e.hitFlash = Math.max(0, e.hitFlash - dt);
     }
 
+    for (const sp of this.spits) {
+      sp.pos.x += sp.vel.x * dt;
+      sp.pos.y += sp.vel.y * dt;
+    }
+    this.spits = this.spits.filter((sp) => {
+      if (Math.abs(sp.pos.y - this.playerScreenY) < 14 && Math.abs(sp.pos.x - this.player.pos.x) < 0.13) {
+        this.hurt(1);
+        return false;
+      }
+      return sp.pos.y < this.groundY;
+    });
+
     for (const e of this.enemies) {
       for (const b of this.bullets) {
-        if (b.pos.y < this.horizonY) continue;
+        if (b.pos.y < this.horizonY || b.hitEnemies?.has(e)) continue;
         const ex = this.toScreenX(e.pos.x, e.pos.y);
         const bx = this.toScreenX(b.pos.x, b.pos.y);
         const dx = ex - bx;
@@ -585,7 +852,16 @@ export class GameEngine {
         if (dx * dx + dy * dy < r * r) {
           e.hp -= b.damage;
           e.hitFlash = 0.1;
-          b.pos.y = this.horizonY - 999;
+          if (this.state.perks.tar > 0) e.slowT = 1.5;
+          if (b.pierce > 0) {
+            b.pierce -= 1;
+            (b.hitEnemies ??= new Set()).add(e);
+          } else if (b.bounces > 0 && this.ricochet(b, e)) {
+            b.bounces -= 1;
+            (b.hitEnemies ??= new Set()).add(e);
+          } else {
+            b.pos.y = this.horizonY - 999;
+          }
           this.spawnBlood(ex, e.pos.y, 5, this.scaleAt(e.pos.y));
           playSound("hit");
         }
@@ -599,12 +875,28 @@ export class GameEngine {
         const sc = this.scaleAt(e.pos.y);
         const isBoss = e.kind === "boss";
         const kind = KINDS[e.kind];
-        this.state.score += kind.score;
-        this.state.coins += kind.coins;
+        const s = this.state;
+        s.combo += 1;
+        s.bestCombo = Math.max(s.bestCombo, s.combo);
+        this.comboT = COMBO_WINDOW;
+        const mult = Math.min(5, 1 + Math.floor(s.combo / COMBO_STEP) * 0.5);
+        if (mult > s.comboMult) {
+          const px = this.toScreenX(this.player.pos.x, this.playerScreenY);
+          this.addFloater(px, this.playerScreenY - 95, `COMBO x${mult}`, "#ffd24a", 20);
+        }
+        s.comboMult = mult;
+        const bonus = s.doubleT > 0 ? 2 : 1;
+        const gained = Math.round(kind.score * mult * bonus);
+        s.score += gained;
+        s.coins += kind.coins * bonus;
+        if (isBoss || Math.random() < (e.kind === "tank" ? 0.4 : 0.03) * (1 + this.state.perks.scavenger)) {
+          const drop = PICKUP_KINDS[Math.floor(Math.random() * PICKUP_KINDS.length)];
+          this.pickups.push({ pos: { x: e.pos.x, y: e.pos.y }, kind: drop });
+        }
         const deathRadius = e.radius * sc * (isBoss ? 1.8 : 1);
         this.deaths.push({ pos: { x: ex, y: e.pos.y }, t: 0, radius: deathRadius });
         this.spawnBlood(ex, e.pos.y, isBoss ? 36 : 14, sc * (isBoss ? 1.6 : 1));
-        this.addFloater(ex, e.pos.y - e.radius * sc, `+${kind.score}`, isBoss ? "#ffd24a" : "#fff3c4", isBoss ? 34 : 11 + kind.score * 0.15);
+        this.addFloater(ex, e.pos.y - e.radius * sc, `+${gained}`, isBoss ? "#ffd24a" : "#fff3c4", isBoss ? 34 : 11 + kind.score * 0.15);
         if (isBoss) {
           this.hitStop = 0.12;
           this.shakeT = 0.5;
@@ -613,6 +905,18 @@ export class GameEngine {
         } else {
           playSound("kill");
         }
+        if (e.kind === "exploder") {
+          const radius = 120 * sc;
+          this.blast(ex, e.pos.y, radius, 3, 0.2);
+          const dx = this.toScreenX(this.player.pos.x, this.playerScreenY) - ex;
+          const dy = this.playerScreenY - e.pos.y;
+          if (dx * dx + dy * dy <= radius * radius) this.hurt(1);
+        } else if (Math.random() < this.state.perks.volatile * 0.25) {
+          this.blast(ex, e.pos.y, 70 * sc, 3, 0.1);
+        }
+        if (e.kind === "splitter") {
+          survived.push(this.makeEnemy("runner", e.pos.x - 0.08, e.pos.y), this.makeEnemy("runner", e.pos.x + 0.08, e.pos.y));
+        }
         this.state.waveKills += kind.kills;
         if (this.state.waveKills >= this.state.waveTarget) {
           this.state.waveKills = 0;
@@ -620,6 +924,7 @@ export class GameEngine {
           this.state.waveTarget = 15 + (this.state.wave - 1) * 5;
           this.enemyAccum = -1.2;
           this.banner = { text: `WAVE ${this.state.wave}`, color: "#ffe08a", t: 0 };
+          if (this.state.wave % 2 === 0) this.perkOfferT = 0.8;
           playSound("wave");
         }
         continue;
@@ -658,6 +963,7 @@ export class GameEngine {
 
     const barrelsSorted = [...this.barrels].sort((a, b) => a.pos.y - b.pos.y);
     for (const ba of barrelsSorted) this.drawBarrel(ba);
+    for (const p of this.pickups) this.drawPickup(p);
 
     const gatesSorted = [...this.gates].sort((a, b) => a.y - b.y);
     for (const g of gatesSorted) this.drawGate(g);
@@ -669,6 +975,7 @@ export class GameEngine {
       else this.drawZombieFallback(e);
     }
     for (const b of this.bullets) this.drawBullet(b);
+    for (const sp of this.spits) this.drawSpit(sp);
     this.drawFog();
 
     if (assets) {
@@ -757,6 +1064,81 @@ export class GameEngine {
       ctx.fillStyle = `rgba(20,0,0,${a * 0.6})`;
       ctx.fillRect(0, 0, w, h);
     }
+  }
+
+  private drawSpit(sp: Spit) {
+    const { ctx } = this;
+    const landLane = sp.pos.x + (sp.vel.x * (this.playerScreenY - sp.pos.y)) / sp.vel.y;
+    const lx = this.toScreenX(landLane, this.playerScreenY);
+    const pulse = 0.5 + Math.sin(this.t * 14) * 0.25;
+    ctx.save();
+    ctx.strokeStyle = `rgba(120,255,90,${pulse})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(lx, this.playerScreenY + 14, 22, 8, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const sx = this.toScreenX(sp.pos.x, sp.pos.y);
+    const r = 7 * this.scaleAt(sp.pos.y) + 2;
+    ctx.globalCompositeOperation = "lighter";
+    const g = ctx.createRadialGradient(sx, sp.pos.y, 0, sx, sp.pos.y, r * 2.5);
+    g.addColorStop(0, "rgba(200,255,150,1)");
+    g.addColorStop(0.4, "rgba(90,230,60,0.8)");
+    g.addColorStop(1, "rgba(90,230,60,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(sx - r * 2.5, sp.pos.y - r * 2.5, r * 5, r * 5);
+    ctx.restore();
+  }
+
+  private drawPickup(p: Pickup) {
+    const { ctx } = this;
+    const sx = this.toScreenX(p.pos.x, p.pos.y);
+    const r = 15 * this.scaleAt(p.pos.y) * (1 + Math.sin(this.t * 7) * 0.08);
+    const color = PICKUPS[p.kind].color;
+
+    ctx.save();
+    ctx.translate(sx, p.pos.y);
+    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 2.4);
+    glow.addColorStop(0, `rgba(${color},0.45)`);
+    glow.addColorStop(1, `rgba(${color},0)`);
+    ctx.fillStyle = glow;
+    ctx.fillRect(-r * 2.4, -r * 2.4, r * 4.8, r * 4.8);
+    ctx.fillStyle = "rgba(10,10,14,0.9)";
+    ctx.strokeStyle = `rgb(${color})`;
+    ctx.lineWidth = Math.max(1.5, r * 0.16);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.scale(r, r);
+    ctx.fillStyle = `rgb(${color})`;
+    ctx.beginPath();
+    if (p.kind === "rapid") {
+      ctx.moveTo(0.15, -0.7);
+      ctx.lineTo(-0.38, 0.1);
+      ctx.lineTo(-0.04, 0.1);
+      ctx.lineTo(-0.15, 0.7);
+      ctx.lineTo(0.38, -0.1);
+      ctx.lineTo(0.04, -0.1);
+    } else if (p.kind === "shield") {
+      ctx.moveTo(0, -0.65);
+      ctx.lineTo(0.5, -0.42);
+      ctx.lineTo(0.5, 0.05);
+      ctx.quadraticCurveTo(0.42, 0.5, 0, 0.7);
+      ctx.quadraticCurveTo(-0.42, 0.5, -0.5, 0.05);
+      ctx.lineTo(-0.5, -0.42);
+    } else if (p.kind === "bomb") {
+      ctx.arc(0, 0.12, 0.42, 0, Math.PI * 2);
+      ctx.rect(-0.08, -0.62, 0.16, 0.3);
+    } else {
+      ctx.font = "bold 0.95px monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("x2", 0, 0.05);
+    }
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawBarrel(ba: Barrel) {
@@ -857,8 +1239,8 @@ export class GameEngine {
     const blX = this.toScreenX(leftLaneAtTop, bottomY);
     const brX = this.toScreenX(rightLaneAtTop, bottomY);
 
-    const positive = g.value >= 0;
-    const baseColor = positive ? "80,160,255" : "255,70,70";
+    const style = gateStyle(g);
+    const baseColor = style.color;
     const fillA = 0.32;
     const edgeA = 0.9;
 
@@ -897,8 +1279,8 @@ export class GameEngine {
     const cx = (tlX + trX + blX + brX) / 4;
     const cy = (topY + bottomY) / 2;
     const sc = this.scaleAt(y);
-    const label = (positive ? "+" : "") + g.value;
-    const fontPx = Math.max(18, Math.round(36 * sc));
+    const label = style.label;
+    const fontPx = Math.round(Math.max(18, 36 * sc) * (label.length > 3 ? 0.62 : 1));
     ctx.save();
     ctx.font = `bold ${fontPx}px monospace`;
     ctx.textAlign = "center";
@@ -907,6 +1289,14 @@ export class GameEngine {
     ctx.fillText(label, cx + 2, cy + 2);
     ctx.fillStyle = "#ffffff";
     ctx.fillText(label, cx, cy);
+    if (g.hits > 0) {
+      const bw = 44 * sc;
+      const by = cy + fontPx * 0.6;
+      ctx.fillStyle = "rgba(0,0,0,0.6)";
+      ctx.fillRect(cx - bw / 2, by, bw, Math.max(2, 3 * sc));
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(cx - bw / 2, by, bw * (g.hits / (3 + g.bumps * 3)), Math.max(2, 3 * sc));
+    }
     ctx.restore();
   }
 
@@ -915,7 +1305,8 @@ export class GameEngine {
     const atlas = e.hitFlash > 0 ? assets.zombieFlash : assets.zombies[e.kind];
     const sx = this.toScreenX(e.pos.x, e.pos.y);
     const baseSc = this.scaleAt(e.pos.y);
-    const sc = baseSc * kind.size;
+    const pulse = e.kind === "exploder" ? 1 + Math.sin(this.t * 12 + e.phase) * 0.08 : 1;
+    const sc = baseSc * kind.size * pulse;
     const speed = e.kind === "runner" ? 2 : 1;
     const frame = this.t * atlas.fps * speed + (e.phase / (Math.PI * 2)) * atlas.frameCount;
     const { ctx } = this;
@@ -1004,6 +1395,17 @@ export class GameEngine {
     this.ctx.globalAlpha = flicker ? 0.3 : 1;
     atlas.draw(this.ctx, frame, sx, sy, sc);
     this.ctx.globalAlpha = 1;
+
+    if (this.state.shield) {
+      const { ctx } = this;
+      ctx.save();
+      ctx.strokeStyle = `rgba(${PICKUPS.shield.color},${0.6 + Math.sin(this.t * 6) * 0.25})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 34 * sc, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     if (this.muzzleFlash > 0) {
       const { ctx } = this;
@@ -1181,9 +1583,10 @@ export class GameEngine {
   private drawBullet(b: Bullet) {
     const { ctx } = this;
     const yNow = b.pos.y;
-    const yTail = Math.min(this.groundY, yNow + 30);
+    const back = 30 / Math.max(1, Math.abs(b.vel.y));
+    const yTail = Math.max(this.horizonY, Math.min(this.groundY, yNow - b.vel.y * back));
     const xNow = this.toScreenX(b.pos.x, yNow);
-    const xTail = this.toScreenX(b.pos.x, yTail);
+    const xTail = this.toScreenX(b.pos.x - b.vel.x * back, yTail);
     const scNow = this.scaleAt(yNow);
     const scTail = this.scaleAt(yTail);
 
