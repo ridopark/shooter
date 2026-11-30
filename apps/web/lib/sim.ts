@@ -9,6 +9,7 @@ import type {
   Floater,
   Gate,
   GameState,
+  Hole,
   Particle,
   Pickup,
   PickupKind,
@@ -154,6 +155,15 @@ export class Simulation {
   spits: Spit[] = [];
   particles: Particle[] = [];
   drones: Drone[] = [];
+  holes: Hole[] = [];
+  holeAccum = 0;
+  /** True once the player has gone down a hole, so the renderer can show the drop. */
+  fell = false;
+  /** Seconds of safety from holes after Second Wind pulls the player back out. */
+  graceT = 0;
+  /** Rows of the current horde line still to arrive, and the wait before the next one. */
+  lineRows = 0;
+  lineT = 0;
   comboT = 0;
   perkOfferT = 0;
   banner: { text: string; color: string; t: number } | null = null;
@@ -225,6 +235,12 @@ export class Simulation {
     this.spits = [];
     this.particles = [];
     this.drones = [];
+    this.holes = [];
+    this.holeAccum = 0;
+    this.fell = false;
+    this.graceT = 0;
+    this.lineRows = 0;
+    this.lineT = 0;
     this.comboT = 0;
     this.perkOfferT = 0;
     this.hurtFlash = 0;
@@ -292,7 +308,7 @@ export class Simulation {
 
   private rollGate(good: boolean): Pick<Gate, "kind" | "value"> {
     if (!good) {
-      return Math.random() < 0.25 ? { kind: "mult", value: 0.5 } : { kind: "allies", value: -(2 + Math.floor(Math.random() * 6)) };
+      return Math.random() < 0.25 ? { kind: "mult", value: 0.5 } : { kind: "allies", value: -(2 + Math.floor(Math.random() * 6) + Math.floor(this.state.wave / 3)) };
     }
     const allies: Pick<Gate, "kind" | "value"> = { kind: "allies", value: 2 + Math.floor(Math.random() * 8) };
     const options: Pick<Gate, "kind" | "value">[] = [
@@ -397,27 +413,27 @@ export class Simulation {
     const w = this.state.wave;
     switch (kind) {
       case "tank":
-        return 4 + w;
+        return 4 + Math.floor(w * 1.5);
       case "spitter":
-        return 2 + Math.floor(w / 3);
+        return 2 + Math.floor(w / 2);
       case "splitter":
-        return 3 + Math.floor(w / 4);
+        return 3 + Math.floor(w / 3);
       case "exploder":
-        return 2;
+        return 2 + Math.floor(w / 5);
       case "boss":
-        return 50 + w * 10;
+        return 50 + w * 16;
       case "truck":
-        return 80 + w * 14;
+        return 80 + w * 20;
       default:
-        return 1 + Math.floor((w - 1) / 4);
+        return 1 + Math.floor((w - 1) / 3);
     }
   }
 
   private makeEnemy(kind: Enemy["kind"], x: number, y: number, radius: number = KINDS[kind].radius): Enemy {
     const hp = this.enemyHp(kind);
-    const waveSpeed = kind === "boss" || kind === "truck" ? 1 : 0.45 + (this.state.wave - 1) * 0.03;
+    const waveSpeed = kind === "boss" || kind === "truck" ? 1 : Math.min(1, 0.45 + (this.state.wave - 1) * 0.035);
     return {
-      pos: { x, y },
+      pos: { x: this.clearOfHoles(x, y), y },
       vel: { x: 0, y: ENEMY_SPEED * waveSpeed * KINDS[kind].speed },
       radius,
       hp,
@@ -429,6 +445,72 @@ export class Simulation {
       cooldown: 1.2,
       aim: Math.PI / 2,
     };
+  }
+
+  // A row of zombies shoulder to shoulder across the whole road, a little slower than usual so it can be swept.
+  private spawnLine() {
+    const count = Math.min(13, 7 + Math.floor(this.state.wave / 2));
+    for (let i = 0; i < count; i++) {
+      const e = this.makeEnemy("grunt", -0.86 + (1.72 * i) / (count - 1), this.horizonY + 5);
+      e.vel.y *= 0.9;
+      this.enemies.push(e);
+    }
+  }
+
+  private inHole(h: Hole, x: number, y: number, margin: number): boolean {
+    // The drawn pit has rounded ends, so only the middle 85% of its length counts.
+    const reach = (h.len * this.scaleAt(h.pos.y) * 0.85) / 2;
+    return Math.abs(y - h.pos.y) < reach && Math.abs(x - h.pos.x) < h.half - margin;
+  }
+
+  /** Moves a lane position onto the open half of the road if a hole would swallow it there. */
+  private clearOfHoles(x: number, y: number): number {
+    for (const h of this.holes) {
+      if (this.inHole(h, x, y, -0.08)) return (h.pos.x > 0 ? -1 : 1) * Math.max(0.12, Math.abs(x));
+    }
+    return x;
+  }
+
+  private updateHoles(dt: number, dying: boolean) {
+    // Wave 1 is hole-free, so a new player learns the basics first. A hole never opens close to a
+    // gate pair, which would force a choice between the pit and the worse gate.
+    const due = this.state.wave >= 2 && (this.holeAccum += dt) > Math.max(9, 18 - this.state.wave * 0.5);
+    if (due && this.gateAccum > 4 && this.gateAccum < 10) {
+      this.holeAccum = 0;
+      // Half the road, from the centre line to the kerb.
+      const side = Math.random() < 0.5 ? -1 : 1;
+      this.holes.push({ pos: { x: side * 0.5, y: this.horizonY + 5 }, half: 0.5, len: 120, seed: Math.floor(Math.random() * 1000) });
+    }
+    for (const h of this.holes) h.pos.y += GROUND_SPEED * dt;
+    this.holes = this.holes.filter((h) => h.pos.y < this.groundY + 120);
+    this.graceT = Math.max(0, this.graceT - dt);
+    if (this.holes.length === 0) return;
+
+    // Zombies crowd onto the open half as a hole nears; one that is still over it goes down.
+    this.enemies = this.enemies.filter((e) => {
+      for (const h of this.holes) {
+        const ahead = h.pos.y - e.pos.y;
+        const reach = (h.len * this.scaleAt(h.pos.y)) / 2;
+        if (ahead > -reach && ahead < reach + 140 && Math.abs(e.pos.x - h.pos.x) < h.half + 0.08) {
+          e.pos.x += (h.pos.x > 0 ? -1 : 1) * 0.9 * dt;
+        }
+        if (!isBoss(e) && this.inHole(h, e.pos.x, e.pos.y, 0)) {
+          this.burst("smoke", this.toScreenX(e.pos.x, e.pos.y), e.pos.y, 3, 40, 16 * this.scaleAt(e.pos.y));
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (dying || this.graceT > 0) return;
+    // A small margin, so brushing the rim is survivable.
+    if (!this.holes.some((h) => this.inHole(h, this.player.pos.x, this.playerScreenY, 0.06))) return;
+    this.state.hp = 0;
+    if (this.secondWind()) return;
+    this.fell = true;
+    this.addFloater(this.toScreenX(this.player.pos.x, this.playerScreenY), this.playerScreenY - 45, "FELL IN", "#ff6060", 22);
+    playSound("fall");
+    this.die();
   }
 
   private driveTruck(e: Enemy, dt: number) {
@@ -554,22 +636,27 @@ export class Simulation {
     }
     this.state.hp = Math.max(0, this.state.hp - dmg);
     this.addFloater(px, this.playerScreenY - 45, `-${dmg} HP`, "#ff6060", 20);
-    if (this.state.hp <= 0 && this.state.perks.secondWind === 1) {
-      // 2 marks it as spent: it stays owned so it is never offered again.
-      this.state.perks.secondWind = 2;
-      this.state.hp = 2;
-      this.clearScreen();
-      this.banner = { text: "SECOND WIND", color: "#7dffb0", t: 0 };
-      return;
-    }
-    if (this.state.hp <= 0) {
-      this.dyingT = DEATH_TIME;
-      this.shakeT = 0.5;
-      stopMusic();
-      playSound("gameOver");
-    } else {
-      playSound("damage");
-    }
+    if (this.state.hp > 0) playSound("damage");
+    else if (!this.secondWind()) this.die();
+  }
+
+  /** Spends Second Wind on a fatal blow, if the player has it unspent. */
+  private secondWind(): boolean {
+    if (this.state.perks.secondWind !== 1) return false;
+    // 2 marks it as spent: it stays owned so it is never offered again.
+    this.state.perks.secondWind = 2;
+    this.state.hp = 2;
+    this.graceT = 1.5;
+    this.clearScreen();
+    this.banner = { text: "SECOND WIND", color: "#7dffb0", t: 0 };
+    return true;
+  }
+
+  private die() {
+    this.dyingT = DEATH_TIME;
+    this.shakeT = 0.5;
+    stopMusic();
+    playSound("gameOver");
   }
 
   // Purely visual: throws `count` particles outward from a screen point.
@@ -748,7 +835,18 @@ export class Simulation {
     }
     this.gates = this.gates.filter((g) => g.y < this.groundY + 40);
 
-    const waveSpawnInterval = Math.max(0.25, 0.6 / (1 + (this.state.wave - 1) * 0.12));
+    const waveSpawnInterval = Math.max(0.16, 0.6 / (1 + (this.state.wave - 1) * 0.16));
+
+    if (this.lineRows > 0 && (this.lineT -= dt) <= 0) {
+      this.spawnLine();
+      this.lineRows -= 1;
+      this.lineT = 1.8;
+      // The line is the wave for a few seconds: ordinary spawns hold off.
+      this.enemyAccum = -4;
+      this.banner = { text: "HORDE LINE", color: "#ff8a3a", t: 0 };
+      playSound("boss");
+    }
+    this.updateHoles(dt, dying);
 
     this.enemyAccum += dt;
     if (this.enemyAccum > waveSpawnInterval) {
@@ -756,7 +854,10 @@ export class Simulation {
       this.spawnCount++;
       if (this.spawnCount % 5 === 0) {
         const centerLane = (Math.random() - 0.5) * 1.2;
-        for (let i = -1; i <= 1; i++) {
+        // Packs start at three and grow to six by wave 12.
+        const pack = 3 + Math.min(3, Math.floor(this.state.wave / 4));
+        for (let n = 0; n < pack; n++) {
+          const i = n - (pack - 1) / 2;
           const laneX = Math.max(-0.85, Math.min(0.85, centerLane + i * 0.22));
           this.enemies.push(this.makeEnemy("grunt", laneX, this.horizonY + 5 + i * 8, 24));
         }
@@ -778,7 +879,7 @@ export class Simulation {
     if (this.barrelAccum > 5.5 / (1 + this.state.perks.demolition)) {
       this.barrelAccum = 0;
       this.barrels.push({
-        pos: { x: (Math.random() - 0.5) * 1.5, y: this.horizonY + 5 },
+        pos: { x: this.clearOfHoles((Math.random() - 0.5) * 1.5, this.horizonY + 5), y: this.horizonY + 5 },
         hp: 2,
         hitFlash: 0,
         spin: Math.random() * Math.PI * 2,
@@ -986,6 +1087,10 @@ export class Simulation {
           this.enemyAccum = -1.2;
           this.banner = { text: `WAVE ${this.state.wave}`, color: "#ffe08a", t: 0 };
           if (this.state.wave % 2 === 0) this.perkOfferT = 0.8;
+          if (this.state.wave % 3 === 0) {
+            this.lineRows = 1 + Math.floor(this.state.wave / 6);
+            this.lineT = 1.5;
+          }
           playSound("wave");
         }
         continue;

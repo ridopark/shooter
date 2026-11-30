@@ -132,6 +132,13 @@ export class GameDemo {
       if (row - sp.pos.y < 280 && Math.abs(lands - target) < 0.24) target = lands + (lands > 0 ? -0.36 : 0.36);
     }
 
+    // Never stand where the road is about to give way.
+    for (const h of sim.holes) {
+      if (h.pos.y < row + 120 && row - h.pos.y < 260 && Math.abs(target - h.pos.x) < h.half + 0.14) {
+        target = (h.pos.x > 0 ? -1 : 1) * Math.max(0.16, Math.abs(target));
+      }
+    }
+
     sim.pointer.active = true;
     sim.pointer.x = sim.clampLane(target);
   }

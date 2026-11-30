@@ -1,7 +1,7 @@
 import { getAssets, type Assets } from "./assets";
 import { BANNER_TIME, DEATH_TIME, KINDS, MAX_VISIBLE_ALLIES, PICKUPS, gateStyle, type Simulation } from "./sim";
 import { SQUASH } from "./stack";
-import type { Barrel, BloodSplat, Bullet, Drone, Enemy, Explosion, Floater, Gate, Particle, Pickup, Spit } from "./types";
+import type { Barrel, BloodSplat, Bullet, Drone, Enemy, Hole, Explosion, Floater, Gate, Particle, Pickup, Spit } from "./types";
 
 // Sprite scales are tuned for strips this tall; a strip of another height is scaled to match.
 const SPRITE_HEIGHT = 128;
@@ -25,6 +25,7 @@ export class Renderer {
     }
 
     this.drawGround();
+    for (const h of sim.holes) this.drawHole(h);
     for (const s of sim.bloods) this.drawBlood(s);
     for (const d of sim.deaths) this.drawDeath(d.pos.x, d.pos.y, d.radius, d.t);
     this.drawGunLight();
@@ -452,6 +453,125 @@ export class Renderer {
     ctx.restore();
   }
 
+  // A sinkhole: the road has caved in across one half, leaving a ragged pit with a crumbling lip,
+  // bands of soil down its far wall, and a broken pipe still dripping.
+  private drawHole(h: Hole) {
+    const { ctx, sim } = this;
+    const sc = sim.scaleAt(h.pos.y);
+    const reach = (h.len * sc) / 2;
+    const kerb = h.pos.x > 0 ? 1 : -1;
+    // The opening runs from the centre line to just past the kerb.
+    const cx = h.pos.x + kerb * 0.07;
+    const hw = h.half + 0.07;
+    // The same seed always gives the same ragged shape, so the outline does not shimmer as it moves.
+    const jag = (k: number) => (((h.seed + 1) * (k + 3) * 7919) % 100) / 100 - 0.5;
+    const points = 18;
+    const at = (k: number, size: number, drop = 0): [number, number] => {
+      const a = (k / points) * Math.PI * 2;
+      const wobble = 1 + jag(k % points) * 0.14;
+      const lane = cx + Math.sign(Math.cos(a)) * Math.abs(Math.cos(a)) ** 0.55 * hw * size * wobble;
+      const y = h.pos.y + Math.sign(Math.sin(a)) * Math.abs(Math.sin(a)) ** 0.7 * reach * size * wobble + drop;
+      return [sim.toScreenX(lane, y), y];
+    };
+    // A closed curve through the midpoints, which rounds every corner off.
+    const blob = (size: number, drop = 0) => {
+      ctx.beginPath();
+      for (let k = 0; k <= points; k++) {
+        const [x, y] = at(k, size, drop);
+        const [nx, ny] = at(k + 1, size, drop);
+        if (k === 0) ctx.moveTo((x + nx) / 2, (y + ny) / 2);
+        else ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+      }
+      ctx.closePath();
+    };
+
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+
+    // Cracks running out into the road still standing.
+    ctx.strokeStyle = "rgba(0,0,0,0.6)";
+    ctx.lineWidth = Math.max(1, 2 * sc);
+    ctx.beginPath();
+    for (let k = 1; k < points; k += 2) {
+      const [x1, y1] = at(k, 1);
+      const [x2, y2] = at(k, 1.22 + jag(k + 5) * 0.1);
+      const [x3, y3] = at(k + jag(k) * 1.4, 1.42 + jag(k + 9) * 0.16);
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
+    }
+    ctx.stroke();
+
+    // Undercut asphalt around the lip, then the opening itself.
+    blob(1.07);
+    ctx.fillStyle = "#161616";
+    ctx.fill();
+    blob(1);
+    ctx.fillStyle = "#7a5636";
+    ctx.fill();
+
+    // Soil in bands, each a little smaller and lower, so the far wall reads as depth.
+    ctx.save();
+    ctx.clip();
+    const bands: [number, number, string][] = [
+      [0.9, 7, "#62422a"],
+      [0.79, 15, "#49301d"],
+      [0.67, 24, "#2e1c10"],
+      [0.54, 33, "#120a05"],
+      [0.42, 40, "#000000"],
+    ];
+    for (const [size, drop, color] of bands) {
+      blob(size, drop * sc);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+    // The pipe that used to run under the road, snapped off at the far wall.
+    const [px, py] = at(Math.round(points * 0.78), 0.72, 6 * sc);
+    ctx.fillStyle = "#8a5a34";
+    ctx.fillRect(px - 9 * sc, py - 3 * sc, 18 * sc, 6 * sc);
+    ctx.fillStyle = "#3a2414";
+    ctx.beginPath();
+    ctx.ellipse(px - kerb * 9 * sc, py, 2.5 * sc, 3 * sc, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const drip = (sim.t * 1.3 + h.seed) % 1;
+    ctx.fillStyle = `rgba(140,200,255,${1 - drip})`;
+    ctx.beginPath();
+    ctx.arc(px - kerb * 9 * sc, py + 4 * sc + drip * 22 * sc, Math.max(1, 1.8 * sc), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    blob(1);
+    ctx.lineWidth = Math.max(1.5, 3 * sc);
+    ctx.strokeStyle = "#a3a39c";
+    ctx.stroke();
+
+    // Slabs of road tipping in over the edge.
+    for (let n = 0; n < 6; n++) {
+      const k = Math.round((n + 0.5) * (points / 6));
+      const [x, y] = at(k, 0.95);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(jag(k + 2) * 1.6);
+      const w = (13 + jag(k + 4) * 8) * sc;
+      ctx.fillStyle = "#1f1f1f";
+      ctx.fillRect(-w / 2, 0, w, 7 * sc);
+      ctx.fillStyle = "#4a4a48";
+      ctx.fillRect(-w / 2, -3 * sc, w, 5 * sc);
+      ctx.restore();
+    }
+
+    const distance = sim.playerScreenY - h.pos.y;
+    if (distance < 360 && distance > -reach) {
+      blob(1.03);
+      ctx.globalCompositeOperation = "lighter";
+      ctx.lineWidth = Math.max(2, 4 * sc);
+      ctx.strokeStyle = `rgba(255,70,40,${0.45 + Math.sin(sim.t * 10) * 0.3})`;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private drawTruck(e: Enemy, assets: Assets) {
     const { ctx, sim } = this;
     const { truckHull, truckTurret } = assets.stacks;
@@ -573,8 +693,10 @@ export class Renderer {
     const sc = sim.scaleAt(sy) * SOLDIER_SIZE * (SPRITE_HEIGHT / atlas.frameH);
     const tall = atlas.frameH * atlas.anchorY * sc;
     const flicker = sim.hurtFlash > 0 && Math.floor(sim.hurtFlash * 16) % 2 === 0;
-    ctx.globalAlpha = flicker ? 0.3 : 1;
-    atlas.draw(ctx, sim.t * atlas.fps, sx, sy, sc);
+    // Having fallen, the soldier shrinks away into the hole over the death sequence.
+    const sink = sim.fell ? Math.max(0, sim.dyingT / DEATH_TIME) : 1;
+    ctx.globalAlpha = flicker ? 0.3 : sink;
+    atlas.draw(ctx, sim.t * atlas.fps, sx, sy, sc * sink);
     ctx.globalAlpha = 1;
 
     if (sim.state.shield) {

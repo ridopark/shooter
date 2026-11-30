@@ -255,6 +255,116 @@ describe("Simulation", () => {
     });
   });
 
+  describe("sinkholes", () => {
+    const hole = (x: number) => ({ pos: { x, y: 0 }, half: 0.25, len: 70, seed: 1 });
+
+    it("kills a player standing in one when it reaches them", () => {
+      sim.player.pos.x = 0.3;
+      sim.holes.push({ ...hole(0.3), pos: { x: 0.3, y: sim.playerScreenY } });
+      sim.update(TICK);
+      expect(sim.state.hp).toBe(0);
+      expect(sim.fell).toBe(true);
+      run(sim, 1.2);
+      expect(sim.state.gameOver).toBe(true);
+    });
+
+    it("spares a player beside it, and ignores the shield", () => {
+      sim.player.pos.x = -0.3;
+      sim.state.shield = true;
+      sim.holes.push({ ...hole(0.3), pos: { x: 0.3, y: sim.playerScreenY } });
+      sim.update(TICK);
+      expect(sim.state.hp).toBe(5);
+      sim.player.pos.x = 0.3;
+      sim.update(TICK);
+      expect(sim.state.hp).toBe(0);
+    });
+
+    it("lets Second Wind pull the player back out once", () => {
+      sim.state.perks.secondWind = 1;
+      sim.player.pos.x = 0.3;
+      sim.holes.push({ ...hole(0.3), pos: { x: 0.3, y: sim.playerScreenY } });
+      run(sim, 0.5, 0.01);
+      expect(sim.state.hp).toBe(2);
+      expect(sim.fell).toBe(false);
+    });
+
+    it("swallows zombies that walk into it, but not bosses", () => {
+      sim.holes.push({ ...hole(0), pos: { x: 0, y: 300 } });
+      sim.enemies.push(enemy("grunt", 0, 300), enemy("boss", 0, 300, 50), enemy("grunt", 0.6, 300));
+      sim.update(TICK);
+      expect(sim.enemies.map((e) => e.kind)).toEqual(["boss", "grunt"]);
+      expect(sim.state.score).toBe(0);
+    });
+
+    it("has zombies sidestep onto the open half as they approach", () => {
+      sim.holes.push({ pos: { x: 0.5, y: 400 }, half: 0.5, len: 120, seed: 1 });
+      const walker = enemy("grunt", 0.3, 300);
+      walker.vel.y = 60;
+      sim.enemies.push(walker);
+      sim.enemyAccum = -100;
+      run(sim, 2, 0.016);
+      expect(sim.enemies).toHaveLength(1);
+      expect(walker.pos.x).toBeLessThan(0);
+    });
+
+    it("opens across one half of the road, away from any gate", () => {
+      sim.state.wave = 2;
+      sim.holeAccum = 100;
+      sim.gateAccum = 1;
+      sim.update(TICK);
+      expect(sim.holes).toHaveLength(0);
+      sim.gateAccum = 6;
+      sim.update(TICK);
+      expect(sim.holes).toHaveLength(1);
+      expect(sim.holes[0].half).toBe(0.5);
+      expect(Math.abs(sim.holes[0].pos.x)).toBe(0.5);
+    });
+
+    it("does not open any during wave 1", () => {
+      sim.holeAccum = 100;
+      sim.gateAccum = 6;
+      sim.update(TICK);
+      expect(sim.holes).toHaveLength(0);
+      sim.state.wave = 2;
+      sim.update(TICK);
+      expect(sim.holes).toHaveLength(1);
+    });
+  });
+
+  describe("difficulty", () => {
+    function advanceTo(wave: number) {
+      sim.state.wave = wave - 1;
+      sim.state.waveKills = sim.state.waveTarget - 1;
+      sim.enemies = [enemy("grunt", 0, 300, 0)];
+      sim.update(TICK);
+      sim.enemies = [];
+    }
+
+    it("sends a line of zombies across the whole road on every third wave", () => {
+      advanceTo(3);
+      sim.enemyAccum = -100;
+      run(sim, 1.6, 0.01);
+      const xs = sim.enemies.map((e) => e.pos.x);
+      expect(xs).toHaveLength(8);
+      expect(Math.min(...xs)).toBeCloseTo(-0.86);
+      expect(Math.max(...xs)).toBeCloseTo(0.86);
+      expect(new Set(sim.enemies.map((e) => e.pos.y)).size).toBe(1);
+    });
+
+    it("does not send a line on other waves", () => {
+      advanceTo(4);
+      sim.state.perkChoices = null;
+      sim.enemyAccum = -100;
+      run(sim, 3, 0.01);
+      expect(sim.enemies).toHaveLength(0);
+    });
+
+    it("sends more rows in later waves", () => {
+      advanceTo(6);
+      expect(sim.lineRows).toBe(2);
+    });
+  });
+
   describe("armored truck", () => {
     function truck() {
       const t = enemy("truck", 0, 300, 500);

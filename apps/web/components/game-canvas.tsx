@@ -254,6 +254,7 @@ export function GameCanvas() {
               <li><span className="text-blue-300 font-bold">Blue gates</span> grow the squad, <span className="text-amber-300 font-bold">amber</span> upgrade weapons, <span className="text-red-400 font-bold">red</span> hurt.</li>
               <li>Shoot a numbered gate to raise it before you pass.</li>
               <li>Grab the glowing pickups big zombies drop.</li>
+              <li><span className="text-red-400 font-bold">Sinkholes</span> take out half the road and are fatal. Stay on the other half.</li>
               <li>Chain kills without getting hit for a score multiplier.</li>
             </ul>
             {best.score > 0 && <div className="text-xs text-gray-400">Best: <span className="text-yellow-300 font-bold">{best.score}</span></div>}

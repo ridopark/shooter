@@ -67,6 +67,18 @@ export type Barrel = {
   wobble: number;
 };
 
+/** A collapsed stretch of road. Stepping into it is fatal. */
+export type Hole = {
+  /** Centre: lane x and screen y. */
+  pos: Vec2;
+  /** Half its width, in lanes. */
+  half: number;
+  /** Length along the road in pixels at scale 1. */
+  len: number;
+  /** Fixes the shape of its ragged edge. */
+  seed: number;
+};
+
 export type Drone = {
   /** Ground position: lane x and screen y, like everything else on the road. */
   pos: Vec2;

@@ -73,7 +73,7 @@ const steps = [
   {
     step: "3",
     title: "Hold the Line",
-    description: "Every zombie that gets past costs health. Grab pickups, choose perks, and dodge what the bosses throw.",
+    description: "Every zombie that gets past costs health. Grab pickups, choose perks, steer around sinkholes, and dodge what the bosses throw.",
     icon: "\uD83D\uDC80",
   },
 ];
