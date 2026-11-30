@@ -8,28 +8,52 @@ import { Leaderboard } from "@/components/leaderboard";
 
 const features = [
   {
-    title: "Perspective Lane",
-    description: "Road narrows to the horizon. Zombies shrink with distance. Bullet tracers ride the contour.",
-    icon: "\uD83E\uDEA7",
-    gradient: "from-emerald-500/20 to-teal-500/20",
-  },
-  {
     title: "Shootable Gates",
-    description: "Paired gates slide down the lane: blue grows the squad, amber upgrades your weapon, red hurts. Shoot a numbered gate to raise it before you steer through.",
+    description: "Paired gates slide down the road: blue grows the squad, amber upgrades your weapon, red hurts. Shoot a numbered gate to raise it before you steer through.",
     icon: "\uD83D\uDEA7",
     gradient: "from-blue-500/20 to-red-500/20",
   },
   {
-    title: "Companion Crowd",
-    description: "Squad gates add allies. More allies means more bullet streams and a faster fire rate.",
-    icon: "\uD83E\uDDD1",
+    title: "A Squad That Grows",
+    description: "Every recruit marches beside you and adds to your fire. A gun drone can join them, turning to pick off whatever gets close.",
+    icon: "\uD83E\uDE96",
+    gradient: "from-emerald-500/20 to-teal-500/20",
+  },
+  {
+    title: "Seven Kinds of Zombie",
+    description: "Runners weave, tanks soak bullets, spitters lob acid you have to dodge, exploders punish close kills, and splitters come apart into two.",
+    icon: "\uD83E\uDDDF",
+    gradient: "from-lime-500/20 to-green-500/20",
+  },
+  {
+    title: "Two Bosses",
+    description: "A horned brute, then an armored truck whose turret tracks you. Watch the barrel, step aside, and the shell lands where you were.",
+    icon: "\uD83D\uDE9A",
+    gradient: "from-red-500/20 to-rose-500/20",
+  },
+  {
+    title: "Perks Every Other Wave",
+    description: "Pick one of three: ricochet rounds, exploding corpses, bodyguards, a second wind. No two runs build the same way.",
+    icon: "\uD83C\uDCCF",
+    gradient: "from-violet-500/20 to-fuchsia-500/20",
+  },
+  {
+    title: "Pickups Worth Chasing",
+    description: "Rapid fire, a shield, a screen-clearing bomb, double score. Big zombies drop them; you have to go and get them.",
+    icon: "\uD83C\uDF81",
     gradient: "from-amber-500/20 to-yellow-500/20",
   },
   {
-    title: "Boss Duels",
-    description: "Every thirty seconds a hulking zombie drops with a floating HP number. Chip it down before it lands.",
-    icon: "\uD83E\uDD22",
-    gradient: "from-red-500/20 to-rose-500/20",
+    title: "Combo Scoring",
+    description: "Chain kills without taking a hit and the multiplier climbs to x5. One zombie through the line and it resets.",
+    icon: "\uD83D\uDD25",
+    gradient: "from-orange-500/20 to-red-500/20",
+  },
+  {
+    title: "Barrels and Wrecks",
+    description: "Shoot a barrel and it spins, rocks, then takes the crowd with it. Burnt-out cars and barricades line a road drawn in perspective.",
+    icon: "\uD83D\uDCA5",
+    gradient: "from-rose-500/20 to-orange-500/20",
   },
 ];
 
@@ -37,7 +61,7 @@ const steps = [
   {
     step: "1",
     title: "Drag to Move",
-    description: "Hold anywhere on screen and slide. Fire is automatic, always up the lane.",
+    description: "Hold anywhere and slide, or use the arrow keys. Fire is automatic, always up the road.",
     icon: "\u261D",
   },
   {
@@ -48,8 +72,8 @@ const steps = [
   },
   {
     step: "3",
-    title: "Out-damage the Boss",
-    description: "Bosses take many hits. Pickups, perks and upgrades close the gap.",
+    title: "Hold the Line",
+    description: "Every zombie that gets past costs health. Grab pickups, choose perks, and dodge what the bosses throw.",
     icon: "\uD83D\uDC80",
   },
 ];
@@ -104,8 +128,9 @@ export default function Home() {
                 </span>
               </h1>
               <p className="mt-6 text-lg text-gray-400 max-w-lg mx-auto lg:mx-0 leading-relaxed">
-                A vertical-scrolling crowd shooter with paired gates, companion soldiers,
-                and boss zombies that actually show up. Play straight from your browser.
+                A crowd shooter with gates that change your squad, seven kinds of zombie,
+                perks to pick and bosses that shoot back. That is the real game playing on
+                the right. Take over in your browser.
               </p>
 
               <div className="mt-8 max-w-xs mx-auto lg:mx-0">
@@ -129,8 +154,8 @@ export default function Home() {
 
               <div className="grid grid-cols-3 gap-4 max-w-lg mx-auto lg:mx-0 mt-12 sm:mt-16">
                 {[
-                  { value: "60fps", label: "Canvas loop" },
-                  { value: "0", label: "Installs" },
+                  { value: "7", label: "Zombie types" },
+                  { value: "10", label: "Perks" },
                   { value: "\u221E", label: "Waves" },
                 ].map((s) => (
                   <div key={s.label} className="text-center lg:text-left">
@@ -159,7 +184,7 @@ export default function Home() {
           <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 text-sm text-gray-500">
             <span>{"\uD83E\uDDDF"} Endless zombie waves</span>
             <span className="hidden sm:inline text-gray-800">|</span>
-            <span>{"\u26A1"} 60 FPS canvas</span>
+            <span>{"\uD83C\uDCCF"} Perks and pickups</span>
             <span className="hidden sm:inline text-gray-800">|</span>
             <span>{"\uD83D\uDCAA"} Permanent upgrades</span>
             <span className="hidden sm:inline text-gray-800">|</span>
@@ -176,7 +201,7 @@ export default function Home() {
               Exactly What the Ad Showed
             </h2>
             <p className="mt-4 text-gray-400 max-w-xl mx-auto">
-              Drag, auto-fire, gates, barrels, bosses, coins. No city-builder pivot, no energy timers, no paywall.
+              Drag, auto-fire, gates, barrels, bosses, coins, and then some. No city-builder pivot, no energy timers, no paywall.
             </p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">

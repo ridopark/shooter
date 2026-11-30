@@ -1,115 +1,86 @@
 "use client";
 
-const zombies = [0, 1, 2, 3, 4].map((i) => ({
-  delay: i * 0.6,
-  lane: [-0.4, 0.3, -0.1, 0.45, -0.35][i],
-}));
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { loadAssets } from "@/lib/assets";
+import { GameDemo } from "@/lib/demo";
 
-const tracers = [0, 1, 2].map((i) => ({ delay: i * 0.15 }));
+type Hud = { score: number; wave: number; squad: number; hp: number };
 
+const CHIP = "absolute bg-gray-900 border border-gray-800 rounded-lg px-3 py-1.5 text-xs";
+
+/** The hero preview: the actual game, playing itself. */
 export function LandingMockup() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [hud, setHud] = useState<Hud | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let demo: GameDemo | null = null;
+    let cancelled = false;
+    loadAssets().then(() => {
+      if (cancelled) return;
+      demo = new GameDemo(canvas, (s) => {
+        const next = { score: s.score, wave: s.wave, squad: 1 + s.allies, hp: s.hp / s.maxHp };
+        // The simulation reports every frame; only re-render when a shown number actually changed.
+        setHud((prev) =>
+          prev && prev.score === next.score && prev.wave === next.wave && prev.squad === next.squad && prev.hp === next.hp
+            ? prev
+            : next
+        );
+      });
+      demo.start();
+    });
+    return () => {
+      cancelled = true;
+      demo?.stop();
+    };
+  }, []);
+
   return (
     <div className="relative mx-auto w-full max-w-[320px]">
-      <div
-        className="relative rounded-xl border border-gray-800 overflow-hidden"
+      <Link
+        href="/play"
+        aria-label="Play Shooter"
+        className="group relative block rounded-xl border border-gray-800 overflow-hidden bg-gray-900"
         style={{
           aspectRatio: "3 / 5",
-          background: "linear-gradient(180deg, #141414 0%, #1f1a14 100%)",
           boxShadow: "0 0 60px rgba(239,68,68,0.12), 0 20px 40px rgba(0,0,0,0.5)",
         }}
       >
-        <div
-          aria-hidden
-          className="absolute inset-0"
-          style={{
-            background:
-              "linear-gradient(180deg, #1f1f1f 0%, #363636 100%)",
-            clipPath: "polygon(36% 0%, 64% 0%, 104% 100%, -4% 100%)",
-          }}
-        />
+        <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" aria-hidden />
 
-        <div aria-hidden className="absolute inset-0 flex justify-center">
-          <div className="relative w-1 h-full">
-            {[0, 1, 2, 3, 4].map((i) => (
+        {hud && (
+          <div className="absolute top-0 inset-x-0 flex items-center gap-2 px-2.5 pt-2.5 text-white select-none">
+            <div className="h-2.5 w-20 bg-black/60 border border-white/15 rounded-sm overflow-hidden">
               <div
-                key={i}
-                className="absolute left-1/2 -translate-x-1/2 bg-amber-300/80"
-                style={{
-                  top: `${i * 20 + 5}%`,
-                  height: `${2 + i * 1.2}%`,
-                  width: `${1 + i * 0.8}px`,
-                  borderRadius: "1px",
-                  animation: `descend ${4}s linear infinite`,
-                  animationDelay: `${i * 0.8}s`,
-                }}
+                className={`h-full transition-[width] duration-200 ${hud.hp <= 0.34 ? "bg-red-500" : "bg-emerald-500"}`}
+                style={{ width: `${hud.hp * 100}%` }}
               />
-            ))}
+            </div>
+            <div className="flex-1 text-center text-base font-bold tabular-nums drop-shadow-[0_2px_2px_rgba(0,0,0,0.9)]">
+              {hud.score}
+            </div>
+            <div className="w-20 text-right text-[10px] font-bold tracking-wider text-gray-300">LIVE DEMO</div>
           </div>
-        </div>
+        )}
 
-        {zombies.map((z, i) => (
-          <div
-            key={i}
-            className="absolute left-1/2 animate-descend"
-            style={{
-              top: 0,
-              animationDelay: `${z.delay}s`,
-              transform: `translateX(${z.lane * 80}px)`,
-            }}
-          >
-            <div
-              className="rounded-full"
-              style={{
-                width: 22,
-                height: 22,
-                background: "radial-gradient(circle at 35% 30%, #9fc564, #2a3f1a)",
-                boxShadow: "0 2px 4px rgba(0,0,0,0.6)",
-              }}
-            />
+        <div className="absolute inset-x-0 bottom-0 flex justify-center pb-4 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
+          <span className="rounded-lg bg-emerald-500 px-5 py-2 text-sm font-semibold text-gray-950">Play this</span>
+        </div>
+      </Link>
+
+      {hud && (
+        <>
+          <div className={`${CHIP} -top-3 -right-4 sm:-right-8 animate-float-slow`}>
+            <span className="text-amber-300">WAVE {hud.wave}</span> <span className="text-gray-400">autopilot</span>
           </div>
-        ))}
-
-        <div className="absolute left-1/2 -translate-x-1/2" style={{ bottom: "12%" }}>
-          <div
-            className="rounded-full"
-            style={{
-              width: 26,
-              height: 26,
-              background: "radial-gradient(circle at 40% 30%, #7dcc53, #2a3f1a)",
-              boxShadow: "0 0 18px rgba(52,211,153,0.45)",
-            }}
-          />
-          {tracers.map((t, i) => (
-            <div
-              key={i}
-              className="absolute left-1/2 -translate-x-1/2 animate-tracer"
-              style={{
-                bottom: "100%",
-                width: 3,
-                height: 14,
-                background: "linear-gradient(180deg, rgba(255,240,160,1), rgba(255,200,80,0))",
-                animationDelay: `${t.delay}s`,
-              }}
-            />
-          ))}
-        </div>
-
-        <div
-          aria-hidden
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background:
-              "radial-gradient(circle at 50% 50%, transparent 30%, rgba(0,0,0,0.55) 90%)",
-          }}
-        />
-      </div>
-
-      <div className="absolute -top-3 -right-4 sm:-right-8 bg-gray-900 border border-gray-800 rounded-lg px-3 py-1.5 text-xs animate-float-slow">
-        <span className="text-blue-300">+8</span> <span className="text-gray-400">gate</span>
-      </div>
-      <div className="absolute -bottom-3 -left-4 sm:-left-8 bg-gray-900 border border-gray-800 rounded-lg px-3 py-1.5 text-xs animate-float-slow-reverse">
-        <span className="text-red-400">BOSS</span> <span className="text-gray-400">42 HP</span>
-      </div>
+          <div className={`${CHIP} -bottom-3 -left-4 sm:-left-8 animate-float-slow-reverse`}>
+            <span className="text-blue-300">SQUAD {hud.squad}</span> <span className="text-gray-400">and a drone</span>
+          </div>
+        </>
+      )}
     </div>
   );
 }
