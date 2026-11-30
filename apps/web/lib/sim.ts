@@ -8,6 +8,7 @@ import type {
   Floater,
   Gate,
   GameState,
+  Particle,
   Pickup,
   PickupKind,
   Player,
@@ -23,13 +24,13 @@ type Listener = (s: GameState) => void;
 const DEFAULT_UPGRADES: Upgrades = { damage: 0, fireRate: 0, maxHp: 0, startAllies: 0 };
 
 export const KINDS = {
-  grunt: { score: 10, coins: 1, kills: 1, dmg: 1, radius: 14, speed: 1, size: 1.8, stretch: 1 },
-  runner: { score: 15, coins: 1, kills: 1, dmg: 1, radius: 12, speed: 1.7, size: 1.5, stretch: 0.8 },
-  tank: { score: 40, coins: 3, kills: 2, dmg: 2, radius: 24, speed: 0.6, size: 2.5, stretch: 1.25 },
-  spitter: { score: 25, coins: 2, kills: 1, dmg: 1, radius: 14, speed: 0.7, size: 1.9, stretch: 0.9 },
-  exploder: { score: 20, coins: 1, kills: 1, dmg: 2, radius: 15, speed: 1.3, size: 1.9, stretch: 1.1 },
-  splitter: { score: 20, coins: 2, kills: 1, dmg: 1, radius: 18, speed: 0.85, size: 2.2, stretch: 1.05 },
-  boss: { score: 200, coins: 50, kills: 5, dmg: 3, radius: 38, speed: 0.18, size: 3.0, stretch: 1 },
+  grunt: { score: 10, coins: 1, kills: 1, dmg: 1, radius: 14, speed: 1, size: 1.1 },
+  runner: { score: 15, coins: 1, kills: 1, dmg: 1, radius: 12, speed: 1.7, size: 1.05 },
+  tank: { score: 40, coins: 3, kills: 2, dmg: 2, radius: 24, speed: 0.6, size: 1.5 },
+  spitter: { score: 25, coins: 2, kills: 1, dmg: 1, radius: 14, speed: 0.7, size: 1.12 },
+  exploder: { score: 20, coins: 1, kills: 1, dmg: 2, radius: 15, speed: 1.3, size: 1.15 },
+  splitter: { score: 20, coins: 2, kills: 1, dmg: 1, radius: 18, speed: 0.85, size: 1.25 },
+  boss: { score: 200, coins: 50, kills: 5, dmg: 3, radius: 38, speed: 0.18, size: 2.3 },
 } as const;
 
 // Screen-space speed of everything that sits on the road (gates, barrels, blood, props).
@@ -40,6 +41,15 @@ export const MAX_VISIBLE_ALLIES = 20;
 const COMBO_WINDOW = 2.5;
 const COMBO_STEP = 15;
 const SPIT_SPEED = 220;
+
+// Downward pull in px/s^2 and lifetime in seconds for each particle kind. Smoke rises.
+const PARTICLES: Record<Particle["kind"], { gravity: number; life: number }> = {
+  spark: { gravity: 260, life: 0.35 },
+  smoke: { gravity: -30, life: 1.1 },
+  gib: { gravity: 620, life: 0.8 },
+  blood: { gravity: 620, life: 0.45 },
+  casing: { gravity: 900, life: 0.6 },
+};
 
 const BLUE = "80,160,255";
 const RED = "255,70,70";
@@ -132,6 +142,7 @@ export class Simulation {
   floaters: Floater[] = [];
   pickups: Pickup[] = [];
   spits: Spit[] = [];
+  particles: Particle[] = [];
   comboT = 0;
   perkOfferT = 0;
   banner: { text: string; color: string; t: number } | null = null;
@@ -200,6 +211,7 @@ export class Simulation {
     this.floaters = [];
     this.pickups = [];
     this.spits = [];
+    this.particles = [];
     this.comboT = 0;
     this.perkOfferT = 0;
     this.hurtFlash = 0;
@@ -290,6 +302,8 @@ export class Simulation {
   // Area damage in screen space. Enemies it kills are picked up by the death pass, so blasts can chain.
   private blast(x: number, y: number, radius: number, dmg: number, shake: number) {
     this.explosions.push({ pos: { x, y }, t: 0, radius });
+    this.burst("spark", x, y - radius * 0.2, 16, radius * 4, 2);
+    this.burst("smoke", x, y - radius * 0.3, 6, radius * 0.5, radius * 0.4);
     this.shakeT = Math.max(this.shakeT, shake);
     playSound("explosion");
 
@@ -445,6 +459,7 @@ export class Simulation {
     if (this.state.shield) {
       this.state.shield = false;
       this.addFloater(px, this.playerScreenY - 45, "BLOCKED", `rgb(${PICKUPS.shield.color})`, 20);
+      this.burst("spark", px, this.playerScreenY - 30, 18, 260, 2, PICKUPS.shield.color);
       playSound("shield");
       return;
     }
@@ -478,6 +493,24 @@ export class Simulation {
     } else {
       playSound("damage");
     }
+  }
+
+  // Purely visual: throws `count` particles outward from a screen point.
+  private burst(kind: Particle["kind"], x: number, y: number, count: number, speed: number, size: number, color?: string) {
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const v = speed * (0.3 + Math.random() * 0.7);
+      this.particles.push({
+        kind,
+        pos: { x, y },
+        vel: { x: Math.cos(angle) * v, y: Math.sin(angle) * v - (kind === "spark" || kind === "smoke" ? 0 : speed * 0.6) },
+        t: 0,
+        life: PARTICLES[kind].life * (0.6 + Math.random() * 0.8),
+        size: size * (0.6 + Math.random() * 0.8),
+        color,
+      });
+    }
+    if (this.particles.length > 500) this.particles.splice(0, this.particles.length - 500);
   }
 
   private addFloater(x: number, y: number, text: string, color: string, size: number) {
@@ -580,6 +613,15 @@ export class Simulation {
         shoot(allyLane, this.playerScreenY - 20);
       }
       this.muzzleFlash = 0.05;
+      const gunX = this.toScreenX(this.player.pos.x, this.playerScreenY);
+      this.particles.push({
+        kind: "casing",
+        pos: { x: gunX + 6, y: this.playerScreenY - 50 },
+        vel: { x: 70 + Math.random() * 60, y: -160 - Math.random() * 60 },
+        t: 0,
+        life: PARTICLES.casing.life,
+        size: 2,
+      });
       playSound("shoot");
     }
 
@@ -680,6 +722,7 @@ export class Simulation {
         if (dx * dx + dy * dy < r * r) {
           ba.hp -= 1;
           ba.hitFlash = 0.08;
+          this.burst("spark", ax, ba.pos.y - 20 * this.scaleAt(ba.pos.y), 4, 160, 1.6);
           b.pos.y = this.horizonY - 999;
           playSound("hit");
         }
@@ -767,6 +810,7 @@ export class Simulation {
             b.pos.y = this.horizonY - 999;
           }
           this.spawnBlood(ex, e.pos.y, 5, this.scaleAt(e.pos.y));
+          this.burst("blood", ex, e.pos.y - 45 * r / e.radius, 3, 130, 2.2);
           playSound("hit");
         }
       }
@@ -800,6 +844,8 @@ export class Simulation {
         const deathRadius = e.radius * sc * (isBoss ? 1.8 : 1);
         this.deaths.push({ pos: { x: ex, y: e.pos.y }, t: 0, radius: deathRadius });
         this.spawnBlood(ex, e.pos.y, isBoss ? 36 : 14, sc * (isBoss ? 1.6 : 1));
+        this.burst("gib", ex, e.pos.y - 45 * sc * kind.size, isBoss ? 40 : 9, 240 * sc * (isBoss ? 1.6 : 1), 5 * sc * kind.size);
+        this.burst("blood", ex, e.pos.y - 45 * sc * kind.size, isBoss ? 30 : 8, 200 * sc, 2.6);
         this.addFloater(ex, e.pos.y - e.radius * sc, `+${gained}`, isBoss ? "#ffd24a" : "#fff3c4", isBoss ? 34 : 11 + kind.score * 0.15);
         if (isBoss) {
           this.hitStop = 0.12;
@@ -840,6 +886,14 @@ export class Simulation {
       survived.push(e);
     }
     this.enemies = survived;
+
+    for (const p of this.particles) {
+      p.t += dt;
+      p.vel.y += PARTICLES[p.kind].gravity * dt;
+      p.pos.x += p.vel.x * dt;
+      p.pos.y += p.vel.y * dt;
+    }
+    this.particles = this.particles.filter((p) => p.t < p.life);
 
     for (const d of this.deaths) d.t += dt;
     this.deaths = this.deaths.filter((d) => d.t < 0.4);

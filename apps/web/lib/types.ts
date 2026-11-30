@@ -74,6 +74,17 @@ export type Mods = { fireRate: number; damage: number; pierce: number; spread: n
 
 export type GateKind = "allies" | "mult" | "heal" | keyof Mods;
 
+export type Particle = {
+  kind: "spark" | "smoke" | "gib" | "blood" | "casing";
+  pos: Vec2;
+  vel: Vec2;
+  t: number;
+  life: number;
+  size: number;
+  /** "r,g,b"; sparks only. */
+  color?: string;
+};
+
 export type Gate = {
   pairId: number;
   side: "left" | "right";

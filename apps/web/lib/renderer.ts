@@ -1,6 +1,10 @@
 import { getAssets } from "./assets";
 import { BANNER_TIME, DEATH_TIME, KINDS, MAX_VISIBLE_ALLIES, PICKUPS, gateStyle, type Simulation } from "./sim";
-import type { Barrel, BloodSplat, Bullet, Enemy, Explosion, Floater, Gate, Pickup, Spit } from "./types";
+import type { Barrel, BloodSplat, Bullet, Enemy, Explosion, Floater, Gate, Particle, Pickup, Spit } from "./types";
+
+// Sprite scales are tuned for strips this tall; a strip of another height is scaled to match.
+const SPRITE_HEIGHT = 128;
+const SOLDIER_SIZE = 0.78;
 
 export class Renderer {
   constructor(
@@ -9,33 +13,35 @@ export class Renderer {
   ) {}
 
   render() {
-    const { ctx } = this;
-    const shakeActive = this.sim.shakeT > 0;
+    const { ctx, sim } = this;
+    const shakeActive = sim.shakeT > 0;
     if (shakeActive) {
       ctx.save();
-      const mag = this.sim.shakeT * 8;
+      const mag = sim.shakeT * 8;
       ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
     }
 
     this.drawGround();
-    for (const s of this.sim.bloods) this.drawBlood(s);
-    for (const d of this.sim.deaths) this.drawDeath(d.pos.x, d.pos.y, d.radius, d.t);
+    for (const s of sim.bloods) this.drawBlood(s);
+    for (const d of sim.deaths) this.drawDeath(d.pos.x, d.pos.y, d.radius, d.t);
+    this.drawGunLight();
 
-    const barrelsSorted = [...this.sim.barrels].sort((a, b) => a.pos.y - b.pos.y);
-    for (const ba of barrelsSorted) this.drawBarrel(ba);
-    for (const p of this.sim.pickups) this.drawPickup(p);
-
-    const gatesSorted = [...this.sim.gates].sort((a, b) => a.y - b.y);
-    for (const g of gatesSorted) this.drawGate(g);
-
-    const depthSorted = [...this.sim.enemies].sort((a, b) => a.pos.y - b.pos.y);
+    // Everything standing on the road is drawn far to near, so nearer things overlap farther ones.
     const assets = getAssets();
-    for (const e of depthSorted) {
-      if (assets) this.drawZombieSprite(e, assets);
-      else this.drawZombieFallback(e);
-    }
-    for (const b of this.sim.bullets) this.drawBullet(b);
-    for (const sp of this.sim.spits) this.drawSpit(sp);
+    const standing: { y: number; draw: () => void }[] = [
+      ...sim.barrels.map((ba) => ({ y: ba.pos.y, draw: () => this.drawBarrel(ba) })),
+      ...sim.pickups.map((p) => ({ y: p.pos.y, draw: () => this.drawPickup(p) })),
+      ...sim.gates.map((g) => ({ y: g.y, draw: () => this.drawGate(g) })),
+      ...sim.enemies.map((e) => ({
+        y: e.pos.y,
+        draw: () => (assets ? this.drawZombieSprite(e, assets) : this.drawZombieFallback(e)),
+      })),
+    ];
+    standing.sort((a, b) => a.y - b.y);
+    for (const item of standing) item.draw();
+
+    for (const b of sim.bullets) this.drawBullet(b);
+    for (const sp of sim.spits) this.drawSpit(sp);
     this.drawFog();
 
     if (assets) {
@@ -45,12 +51,90 @@ export class Renderer {
       this.drawSoldierFallback();
     }
 
-    for (const ex of this.sim.explosions) this.drawExplosion(ex);
-    for (const f of this.sim.floaters) this.drawFloater(f);
+    for (const ex of sim.explosions) this.drawExplosion(ex);
+    for (const p of sim.particles) this.drawParticle(p);
+    this.drawEmbers();
+    for (const f of sim.floaters) this.drawFloater(f);
 
     this.drawVignette();
-    if (shakeActive) this.ctx.restore();
+    if (shakeActive) ctx.restore();
     this.drawOverlays();
+  }
+
+  private glow(x: number, y: number, r: number, rgb: string, alpha: number, squash = 1) {
+    const { ctx } = this;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    ctx.translate(x, y);
+    ctx.scale(1, squash);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+    g.addColorStop(0, `rgba(${rgb},${alpha})`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(-r, -r, r * 2, r * 2);
+    ctx.restore();
+  }
+
+  // Gunfire lights the road around the squad.
+  private drawGunLight() {
+    const { sim } = this;
+    if (sim.muzzleFlash <= 0 || sim.dyingT > 0) return;
+    const x = sim.toScreenX(sim.player.pos.x, sim.playerScreenY);
+    const spread = 90 + Math.min(sim.state.allies, MAX_VISIBLE_ALLIES) * 6;
+    this.glow(x, sim.playerScreenY - 30, spread, "255,190,110", 0.16, 0.6);
+  }
+
+  private drawParticle(p: Particle) {
+    const { ctx } = this;
+    const fade = 1 - p.t / p.life;
+    ctx.save();
+    if (p.kind === "spark") {
+      ctx.globalCompositeOperation = "lighter";
+      ctx.strokeStyle = `rgba(${p.color ?? "255,210,120"},${fade})`;
+      ctx.lineWidth = p.size;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(p.pos.x, p.pos.y);
+      ctx.lineTo(p.pos.x - p.vel.x * 0.035, p.pos.y - p.vel.y * 0.035);
+      ctx.stroke();
+    } else if (p.kind === "smoke") {
+      const r = p.size * (0.5 + (1 - fade) * 1.3);
+      const g = ctx.createRadialGradient(p.pos.x, p.pos.y, 0, p.pos.x, p.pos.y, r);
+      g.addColorStop(0, `rgba(70,62,56,${fade * 0.5})`);
+      g.addColorStop(1, "rgba(70,62,56,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(p.pos.x - r, p.pos.y - r, r * 2, r * 2);
+    } else if (p.kind === "casing") {
+      ctx.translate(p.pos.x, p.pos.y);
+      ctx.rotate(p.t * 22);
+      ctx.fillStyle = `rgba(230,190,90,${Math.min(1, fade * 3)})`;
+      ctx.fillRect(-2.5, -1, 5, 2);
+    } else {
+      ctx.globalAlpha = Math.min(1, fade * 2.5);
+      ctx.fillStyle = p.kind === "gib" ? "#5c0d0d" : "#b01212";
+      ctx.beginPath();
+      ctx.arc(p.pos.x, p.pos.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Embers drifting up off the burning city. Positions are a pure function of time, so there is nothing to simulate.
+  private drawEmbers() {
+    const { ctx, sim } = this;
+    const { w, h, t } = sim;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < 28; i++) {
+      const speed = 14 + ((i * 37) % 30);
+      const y = h - ((t * speed + i * 97) % (h * 0.95));
+      const x = (((i * 173) % 1000) / 1000) * w + Math.sin(t * 0.6 + i) * 18;
+      const flicker = 0.35 + 0.35 * Math.sin(t * 3 + i * 1.7);
+      ctx.fillStyle = `rgba(255,${130 + ((i * 29) % 80)},60,${flicker * (y / h)})`;
+      const r = 0.8 + ((i * 13) % 10) / 9;
+      ctx.fillRect(x, y, r, r);
+    }
+    ctx.restore();
   }
 
   private drawFloater(f: Floater) {
@@ -204,68 +288,104 @@ export class Renderer {
   }
 
   private drawBarrel(ba: Barrel) {
-    const { ctx } = this;
-    const sx = this.sim.toScreenX(ba.pos.x, ba.pos.y);
-    const sc = this.sim.scaleAt(ba.pos.y);
-    const w = 28 * sc;
-    const h = 36 * sc;
+    const { ctx, sim } = this;
+    const sx = sim.toScreenX(ba.pos.x, ba.pos.y);
+    const sc = sim.scaleAt(ba.pos.y);
+    const w = 30 * sc;
+    const h = 40 * sc;
     const y = ba.pos.y;
+    const lid = w * 0.17;
+    const flash = ba.hitFlash > 0;
 
     ctx.save();
     ctx.fillStyle = "rgba(0,0,0,0.5)";
     ctx.beginPath();
-    ctx.ellipse(sx, y + h * 0.45, w * 0.55, w * 0.18, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx, y, w * 0.7, w * 0.22, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const flash = ba.hitFlash > 0;
     const body = ctx.createLinearGradient(sx - w / 2, 0, sx + w / 2, 0);
-    body.addColorStop(0, flash ? "#ffffff" : "#4a1414");
-    body.addColorStop(0.4, flash ? "#ffeaea" : "#a83030");
-    body.addColorStop(0.65, flash ? "#ffeaea" : "#c04040");
-    body.addColorStop(1, flash ? "#ffffff" : "#4a1414");
+    body.addColorStop(0, flash ? "#ffffff" : "#5a1512");
+    body.addColorStop(0.35, flash ? "#ffecec" : "#d8402e");
+    body.addColorStop(0.6, flash ? "#ffecec" : "#b22e22");
+    body.addColorStop(1, flash ? "#ffffff" : "#3c0c0a");
     ctx.fillStyle = body;
-    ctx.fillRect(sx - w / 2, y - h * 0.55, w, h);
+    ctx.beginPath();
+    ctx.ellipse(sx, y - lid, w / 2, lid, 0, 0, Math.PI);
+    ctx.lineTo(sx - w / 2, y - h);
+    ctx.lineTo(sx + w / 2, y - h);
+    ctx.closePath();
+    ctx.fill();
 
-    ctx.fillStyle = "rgba(0,0,0,0.45)";
-    ctx.fillRect(sx - w / 2, y - h * 0.45, w, 2);
-    ctx.fillRect(sx - w / 2, y + h * 0.20, w, 2);
+    ctx.strokeStyle = "rgba(0,0,0,0.45)";
+    ctx.lineWidth = Math.max(1, 2 * sc);
+    for (const k of [0.3, 0.68]) {
+      ctx.beginPath();
+      ctx.ellipse(sx, y - h * k, w / 2, lid, 0, 0, Math.PI);
+      ctx.stroke();
+    }
 
-    ctx.fillStyle = "#2e0a0a";
-    ctx.fillRect(sx - w * 0.28, y - h * 0.10, w * 0.56, 2);
-    ctx.fillStyle = "#fff2a0";
-    ctx.font = `bold ${Math.max(10, 14 * sc)}px monospace`;
+    ctx.fillStyle = flash ? "#ffffff" : "#e8604c";
+    ctx.beginPath();
+    ctx.ellipse(sx, y - h, w / 2, lid, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.beginPath();
+    ctx.ellipse(sx, y - h, w * 0.3, lid * 0.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const d = w * 0.3;
+    const cy = y - h * 0.5;
+    ctx.fillStyle = "#ffd23a";
+    ctx.beginPath();
+    ctx.moveTo(sx, cy - d);
+    ctx.lineTo(sx + d, cy);
+    ctx.lineTo(sx, cy + d);
+    ctx.lineTo(sx - d, cy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#1a1206";
+    ctx.font = `bold ${Math.max(8, 15 * sc)}px monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("!", sx, y - h * 0.05);
+    ctx.fillText("!", sx, cy + sc);
     ctx.restore();
   }
 
   private drawExplosion(ex: Explosion) {
     const { ctx } = this;
     const life = ex.t / 0.45;
-    const r = ex.radius * (0.25 + life * 1.0);
+    const fade = 1 - life;
+    const r = ex.radius * (0.3 + life * 0.9);
+    const { x, y } = ex.pos;
+
+    this.glow(x, y, r * 2, "255,150,60", fade * 0.35, 0.45);
+
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    const g = ctx.createRadialGradient(ex.pos.x, ex.pos.y, 0, ex.pos.x, ex.pos.y, r);
-    g.addColorStop(0, `rgba(255,240,180,${(1 - life) * 0.9})`);
-    g.addColorStop(0.4, `rgba(255,140,40,${(1 - life) * 0.7})`);
-    g.addColorStop(1, `rgba(120,30,10,0)`);
+    const cy = y - r * 0.25;
+    const g = ctx.createRadialGradient(x, cy, 0, x, cy, r);
+    g.addColorStop(0, `rgba(255,255,235,${fade})`);
+    g.addColorStop(0.25, `rgba(255,220,120,${fade * 0.9})`);
+    g.addColorStop(0.6, `rgba(255,110,30,${fade * 0.6})`);
+    g.addColorStop(1, "rgba(120,30,10,0)");
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(ex.pos.x, ex.pos.y, r, 0, Math.PI * 2);
+    ctx.arc(x, cy, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = `rgba(255,200,100,${(1 - life) * 0.8})`;
-    ctx.lineWidth = 2;
+
+    ctx.strokeStyle = `rgba(255,210,140,${fade * 0.8})`;
+    ctx.lineWidth = 1 + fade * 3;
     ctx.beginPath();
-    ctx.arc(ex.pos.x, ex.pos.y, r * 0.9, 0, Math.PI * 2);
+    ctx.ellipse(x, y, r * 1.3, r * 0.5, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
 
   private drawCompanions(assets: NonNullable<ReturnType<typeof getAssets>>) {
+    const { sim } = this;
     const atlas = assets.soldier;
-    const visible = Math.min(this.sim.state.allies, MAX_VISIBLE_ALLIES);
-    const frame = this.sim.t * 0.5 * atlas.fps;
+    const visible = Math.min(sim.state.allies, MAX_VISIBLE_ALLIES);
+    const fit = SPRITE_HEIGHT / atlas.frameH;
     for (let i = 0; i < visible; i++) {
       let offset: number;
       let sy: number;
@@ -273,111 +393,92 @@ export class Renderer {
         const side = i % 2 === 0 ? -1 : 1;
         const ring = Math.floor(i / 2) + 1;
         offset = side * 0.12 * ring;
-        sy = this.sim.playerScreenY + 6 + ring * 3;
+        sy = sim.playerScreenY + 6 + ring * 3;
       } else {
         const row = 1 + Math.floor((i - 6) / 7);
         offset = (((i - 6) % 7) - 3) * 0.12 + (row % 2 ? 0.06 : 0);
-        sy = this.sim.playerScreenY + 12 + row * 16;
+        sy = sim.playerScreenY + 12 + row * 16;
       }
-      const lane = Math.max(-0.95, Math.min(0.95, this.sim.player.pos.x + offset));
-      const sx = this.sim.toScreenX(lane, sy);
-      const sc = this.sim.scaleAt(sy) * 0.78;
-      atlas.draw(this.ctx, frame + i, sx, sy, sc);
+      const lane = Math.max(-0.95, Math.min(0.95, sim.player.pos.x + offset));
+      const sx = sim.toScreenX(lane, sy);
+      atlas.draw(this.ctx, sim.t * atlas.fps + i * 3, sx, sy, sim.scaleAt(sy) * SOLDIER_SIZE * 0.85 * fit);
     }
   }
 
   private drawGate(g: Gate) {
-    const { ctx } = this;
+    const { ctx, sim } = this;
     const y = g.y;
-    const thicknessScreen = 22 * this.sim.scaleAt(y);
-    const topY = y - thicknessScreen;
-    const bottomY = y + 4;
-
-    const leftLaneAtTop = g.side === "left" ? -1 : 0;
-    const rightLaneAtTop = g.side === "left" ? 0 : 1;
-
-    const tlX = this.sim.toScreenX(leftLaneAtTop, topY);
-    const trX = this.sim.toScreenX(rightLaneAtTop, topY);
-    const blX = this.sim.toScreenX(leftLaneAtTop, bottomY);
-    const brX = this.sim.toScreenX(rightLaneAtTop, bottomY);
-
-    const style = gateStyle(g);
-    const baseColor = style.color;
-    const fillA = 0.32;
-    const edgeA = 0.9;
+    const sc = sim.scaleAt(y);
+    const height = 88 * sc;
+    const xl = sim.toScreenX(g.side === "left" ? -1 : 0, y);
+    const xr = sim.toScreenX(g.side === "left" ? 0 : 1, y);
+    const width = xr - xl;
+    const cx = (xl + xr) / 2;
+    const { label, color } = gateStyle(g);
 
     ctx.save();
-    ctx.fillStyle = `rgba(${baseColor},${fillA})`;
-    ctx.beginPath();
-    ctx.moveTo(tlX, topY);
-    ctx.lineTo(trX, topY);
-    ctx.lineTo(brX, bottomY);
-    ctx.lineTo(blX, bottomY);
-    ctx.closePath();
-    ctx.fill();
+    if (g.passed) ctx.globalAlpha = 0.25;
+    this.glow(cx, y, width * 0.6, color, 0.3, 0.18);
 
-    ctx.strokeStyle = `rgba(${baseColor},${edgeA})`;
-    ctx.lineWidth = Math.max(2, 3 * this.sim.scaleAt(y));
-    ctx.beginPath();
-    const postThickness = Math.max(3, 4 * this.sim.scaleAt(y));
-    ctx.moveTo(tlX, topY);
-    ctx.lineTo(blX, bottomY);
-    ctx.moveTo(trX, topY);
-    ctx.lineTo(brX, bottomY);
-    ctx.stroke();
-    void postThickness;
+    const curtain = ctx.createLinearGradient(0, y - height, 0, y);
+    curtain.addColorStop(0, `rgba(${color},0.1)`);
+    curtain.addColorStop(1, `rgba(${color},0.45)`);
+    ctx.fillStyle = curtain;
+    ctx.fillRect(xl, y - height, width, height);
 
     ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = `rgba(${baseColor},0.15)`;
-    ctx.beginPath();
-    ctx.moveTo(tlX, topY);
-    ctx.lineTo(trX, topY);
-    ctx.lineTo(trX, topY + thicknessScreen * 0.35);
-    ctx.lineTo(tlX, topY + thicknessScreen * 0.35);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+    ctx.fillStyle = `rgba(${color},0.22)`;
+    for (let k = 0; k < 4; k++) {
+      const rise = (sim.t * 26 * sc + (k * height) / 4) % height;
+      ctx.fillRect(xl, y - rise, width, Math.max(1, 2 * sc));
+    }
+    ctx.globalCompositeOperation = "source-over";
 
-    const cx = (tlX + trX + blX + brX) / 4;
-    const cy = (topY + bottomY) / 2;
-    const sc = this.sim.scaleAt(y);
-    const label = style.label;
-    const fontPx = Math.round(Math.max(18, 36 * sc) * (label.length > 3 ? 0.62 : 1));
-    ctx.save();
+    ctx.shadowColor = `rgb(${color})`;
+    ctx.shadowBlur = 14 * sc;
+    ctx.strokeStyle = `rgba(${color},0.95)`;
+    ctx.lineWidth = Math.max(2, 4 * sc);
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(xl, y);
+    ctx.lineTo(xl, y - height);
+    ctx.lineTo(xr, y - height);
+    ctx.lineTo(xr, y);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    const cy = y - height * 0.5;
+    const fontPx = Math.round(Math.max(16, 44 * sc) * (label.length > 3 ? 0.6 : 1));
     ctx.font = `bold ${fontPx}px monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "rgba(0,0,0,0.6)";
-    ctx.fillText(label, cx + 2, cy + 2);
+    ctx.lineWidth = Math.max(2, fontPx * 0.16);
+    ctx.strokeStyle = "rgba(0,0,0,0.75)";
+    ctx.strokeText(label, cx, cy);
     ctx.fillStyle = "#ffffff";
     ctx.fillText(label, cx, cy);
     if (g.hits > 0) {
-      const bw = 44 * sc;
-      const by = cy + fontPx * 0.6;
+      const bw = 50 * sc;
+      const by = cy + fontPx * 0.62;
       ctx.fillStyle = "rgba(0,0,0,0.6)";
-      ctx.fillRect(cx - bw / 2, by, bw, Math.max(2, 3 * sc));
+      ctx.fillRect(cx - bw / 2, by, bw, Math.max(2, 4 * sc));
       ctx.fillStyle = "#ffffff";
-      ctx.fillRect(cx - bw / 2, by, bw * (g.hits / (3 + g.bumps * 3)), Math.max(2, 3 * sc));
+      ctx.fillRect(cx - bw / 2, by, bw * (g.hits / (3 + g.bumps * 3)), Math.max(2, 4 * sc));
     }
     ctx.restore();
   }
 
   private drawZombieSprite(e: Enemy, assets: NonNullable<ReturnType<typeof getAssets>>) {
-    const kind = KINDS[e.kind];
-    const atlas = e.hitFlash > 0 ? assets.zombieFlash : assets.zombies[e.kind];
-    const sx = this.sim.toScreenX(e.pos.x, e.pos.y);
-    const baseSc = this.sim.scaleAt(e.pos.y);
-    const pulse = e.kind === "exploder" ? 1 + Math.sin(this.sim.t * 12 + e.phase) * 0.08 : 1;
-    const sc = baseSc * kind.size * pulse;
-    const speed = e.kind === "runner" ? 2 : 1;
-    const frame = this.sim.t * atlas.fps * speed + (e.phase / (Math.PI * 2)) * atlas.frameCount;
-    const { ctx } = this;
+    const { ctx, sim } = this;
+    const atlas = e.hitFlash > 0 ? assets.zombieFlash[e.kind] : assets.zombies[e.kind];
+    const sx = sim.toScreenX(e.pos.x, e.pos.y);
+    const baseSc = sim.scaleAt(e.pos.y);
+    const pulse = e.kind === "exploder" ? 1 + Math.sin(sim.t * 12 + e.phase) * 0.06 : 1;
+    const sc = baseSc * KINDS[e.kind].size * pulse * (SPRITE_HEIGHT / atlas.frameH);
+    const pace = e.kind === "runner" ? 2 : e.kind === "tank" || e.kind === "boss" ? 0.7 : 1;
+    const frame = sim.t * atlas.fps * pace + (e.phase / (Math.PI * 2)) * atlas.frameCount;
 
-    ctx.save();
-    ctx.translate(sx, e.pos.y);
-    ctx.scale(kind.stretch, 1);
-    atlas.draw(ctx, frame, 0, 0, sc);
-    ctx.restore();
+    atlas.draw(ctx, frame, sx, e.pos.y, sc);
 
     const bodyHeight = atlas.frameH * atlas.anchorY * sc;
     if (e.kind === "boss") {
@@ -446,43 +547,32 @@ export class Renderer {
   }
 
   private drawSoldierSprite(assets: NonNullable<ReturnType<typeof getAssets>>) {
+    const { ctx, sim } = this;
     const atlas = assets.soldier;
-    const bob = Math.sin(this.sim.t * 3) * 0.5;
-    const recoil = this.sim.muzzleFlash > 0 ? 2.5 : 0;
-    const frame = this.sim.t * 0.5 * atlas.fps;
-    const sy = this.sim.playerScreenY + bob + recoil;
-    const sx = this.sim.toScreenX(this.sim.player.pos.x, sy);
-    const sc = this.sim.scaleAt(sy);
-    const flicker = this.sim.hurtFlash > 0 && Math.floor(this.sim.hurtFlash * 16) % 2 === 0;
-    this.ctx.globalAlpha = flicker ? 0.3 : 1;
-    atlas.draw(this.ctx, frame, sx, sy, sc);
-    this.ctx.globalAlpha = 1;
+    const recoil = sim.muzzleFlash > 0 ? 2.5 : 0;
+    const sy = sim.playerScreenY + recoil;
+    const sx = sim.toScreenX(sim.player.pos.x, sy);
+    const sc = sim.scaleAt(sy) * SOLDIER_SIZE * (SPRITE_HEIGHT / atlas.frameH);
+    const tall = atlas.frameH * atlas.anchorY * sc;
+    const flicker = sim.hurtFlash > 0 && Math.floor(sim.hurtFlash * 16) % 2 === 0;
+    ctx.globalAlpha = flicker ? 0.3 : 1;
+    atlas.draw(ctx, sim.t * atlas.fps, sx, sy, sc);
+    ctx.globalAlpha = 1;
 
-    if (this.sim.state.shield) {
-      const { ctx } = this;
+    if (sim.state.shield) {
       ctx.save();
-      ctx.strokeStyle = `rgba(${PICKUPS.shield.color},${0.6 + Math.sin(this.sim.t * 6) * 0.25})`;
+      ctx.strokeStyle = `rgba(${PICKUPS.shield.color},${0.6 + Math.sin(sim.t * 6) * 0.25})`;
       ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(sx, sy, 34 * sc, 0, Math.PI * 2);
+      ctx.ellipse(sx, sy - tall * 0.45, tall * 0.42, tall * 0.6, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    if (this.sim.muzzleFlash > 0) {
-      const { ctx } = this;
-      const fy = sy - atlas.frameH * atlas.anchorY * 0.9 * sc;
-      ctx.save();
-      ctx.globalCompositeOperation = "lighter";
-      ctx.fillStyle = "#fff4a0";
-      ctx.beginPath();
-      ctx.arc(sx, fy, 6 * sc, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "rgba(255,160,40,0.5)";
-      ctx.beginPath();
-      ctx.arc(sx, fy, 12 * sc, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+    if (sim.muzzleFlash > 0) {
+      const fy = sy - tall * 0.95;
+      this.glow(sx + 1, fy, tall * 0.28, "255,170,60", 0.9);
+      this.glow(sx + 1, fy, tall * 0.11, "255,250,220", 1);
     }
   }
 
@@ -759,25 +849,16 @@ export class Renderer {
   }
 
   private drawDeath(x: number, y: number, r: number, t: number) {
-    const { ctx } = this;
     const life = t / 0.4;
-    const alpha = 1 - life;
-    const radius = r + life * r * 1.2;
-    ctx.save();
-    ctx.globalAlpha = alpha * 0.7;
-    ctx.strokeStyle = "#fca5a5";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = "#fef3c7";
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const d = life * r * 2.2;
-      ctx.beginPath();
-      ctx.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, 2 + (1 - life) * 2, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    this.ctx.save();
+    const { ctx } = this;
+    const radius = r * (1 + life * 1.6);
+    const cy = y - r * 1.5;
+    const g = ctx.createRadialGradient(x, cy, 0, x, cy, radius);
+    g.addColorStop(0, `rgba(170,20,20,${(1 - life) * 0.55})`);
+    g.addColorStop(1, "rgba(120,10,10,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(x - radius, cy - radius, radius * 2, radius * 2);
     ctx.restore();
   }
 }
